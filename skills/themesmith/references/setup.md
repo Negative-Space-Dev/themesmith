@@ -10,8 +10,10 @@ Every script runs with Bun. If `bun --version` fails, ask first:
 
 After a yes, install it, then say `✅ Bun <version> installed`:
 
-- Mac or Linux: `curl -fsSL https://bun.sh/install | bash`, then use `~/.bun/bin/bun` until a new terminal opens.
-- Windows: `powershell -c "irm bun.sh/install.ps1 | iex"`, then use `& "$env:USERPROFILE\.bun\bin\bun.exe"` in PowerShell, or `"%USERPROFILE%\.bun\bin\bun.exe"` in Command Prompt, until a new terminal opens.
+- Mac or Linux: `curl -fsSL https://bun.sh/install | bash`
+- Windows: `powershell -c "irm bun.sh/install.ps1 | iex"`
+
+Until a new terminal opens, `bun` isn't on the PATH: run it by the full path the installer printed (if it printed none, `bun` in `.bun/bin` under the home folder), written the way your shell runs a program by path.
 
 ## 2. Check, and ask once
 

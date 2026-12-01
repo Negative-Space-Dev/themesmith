@@ -26,7 +26,7 @@ function block(profile: Profile): string {
   const install = [
     "If the themesmith skill isn't available, install it for this whole computer before changing anything. Do the steps yourself, telling the person in one line what you're doing and why:",
     '',
-    '1. If `bun --version` fails, install Bun from https://bun.sh. Until a new terminal opens, `bun` isn\'t on the PATH: use `~/.bun/bin/bun` (Windows PowerShell: `& "$env:USERPROFILE\\.bun\\bin\\bun.exe"`; Command Prompt: `"%USERPROFILE%\\.bun\\bin\\bun.exe"`) in its place below.',
+    '1. If `bun --version` fails, install Bun from https://bun.sh. Until a new terminal opens, `bun` isn\'t on the PATH: run it by the full path the installer printed (if it printed none, `bun` in `.bun/bin` under your home folder), written the way your shell runs a program by path, in its place below.',
     `2. \`git clone https://github.com/${THEMESMITH_REPO} ~/themesmith\`. If \`~/themesmith\` already exists, run \`git -C ~/themesmith pull\` instead.`,
     '3. `bun ~/themesmith/install.ts`',
     '',
