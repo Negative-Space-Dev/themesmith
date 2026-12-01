@@ -30,15 +30,15 @@ It checks everything at the same time, in a few seconds, and changes nothing. Se
 >
 > OK to install what's missing and save these settings? Tell me if you want anything different.
 
-That is the only question. Don't ask about branches or anything else the doctor already worked out: it protects the base branch (and any branch GitHub Actions uses as a base) without asking. Once Shopify sign-in works, it also finds the branch the live theme follows, if it isn't protected yet: `--fix` protects it. Leave out the settings part when the theme already has its profile, and ask about the store only when `confirm` does: it wasn't found, several stores match ("which one: …?"), or it is marked as a guess. Use your question tool if you have one, with two short options (go ahead, or change something). If they want something different, such as no GitHub CLI or a different store, note it for step 3. If they say no to everything, explain in one line what won't work, and stop.
+That is the only question. Don't ask about branches or anything else the doctor already worked out: it protects the base branch (and any branch GitHub Actions uses as a base) without asking. Once Shopify sign-in works, it also finds the branch the live theme follows, if it isn't protected yet: `--fix` protects it. Leave out the settings part when the theme already has its profile, and ask about the store only when `confirm` does: it wasn't found, several stores match ("which one: …?"), or it is marked as a guess. When `confirm` asks which folder's Prettier formats the theme, several folders have it: say which one you'd pick and why (the one with the Liquid plugin, or the one the theme's own build uses), and let them change it. Use your question tool if you have one, with two short options (go ahead, or change something). If they want something different, such as no GitHub CLI or a different store, note it for step 3. If they say no to everything, explain in one line what won't work, and stop.
 
 ## 3. Set everything up at once
 
 ```bash
-bun <skill>/scripts/doctor.ts --fix [--store <x>.myshopify.com] [--skip <tool,...>]
+bun <skill>/scripts/doctor.ts --fix [--store <x>.myshopify.com] [--format-dir <folder>] [--skip <tool,...>]
 ```
 
-Pass only what the person changed or added in step 2; everything else comes from the confirmed settings. `--skip` takes tool names from the chart's `tools` list (`gh`, `npm`, and so on) for installs they declined. Turning down the GitHub CLI (`gh`) is remembered for this theme: setup finishes without it, and you give the person a link to open each pull request on GitHub themselves. The other tools are needed. Before running it, say one line: "Setting up now. This takes a minute or two."
+Pass only what the person changed or added in step 2, and `--format-dir` with the folder picked when `confirm` asked about the formatter; everything else comes from the confirmed settings. `--skip` takes tool names from the chart's `tools` list (`gh`, `npm`, and so on) for installs they declined. Turning down the GitHub CLI (`gh`) is remembered for this theme: setup finishes without it, and you give the person a link to open each pull request on GitHub themselves. The other tools are needed. Before running it, say one line: "Setting up now. This takes a minute or two."
 
 It installs and updates the tools in parallel, saves the profile, and sets up the theme's formatting and checking tools and its `AGENTS.md` rules. The rules tell any agent that opens the theme without the skill how to install it on that computer. Then, in the background, it starts the sign-ins and a full Theme Check of the theme. When it finishes, send one message:
 
@@ -70,7 +70,7 @@ Then start the request with its workflow. In GitHub mode, `start.ts` commits the
 
 ## Changing the settings later
 
-The profile is `.agents/themesmith.json`: `store`, `mode` (`github` or `cli`), `protectedBranches` (globs allowed), and `dev`, `build`, `format`, and `checks` commands (each `{ "cwd", "run" }`; `{skill}`, `{store}`, and `{files}` are filled in when they run), plus `devModeMarkers` and `generated`. Edit it when the person asks, then run the doctor. Notes about this theme for other agents (sections to leave alone, naming habits) go in `.agents/themesmith.md`.
+The profile is `.agents/themesmith.json`: `store`, `mode` (`github` or `cli`), `protectedBranches` (globs allowed), and `dev`, `build`, `format`, and `checks` commands (each `{ "cwd", "run" }`; `{skill}`, `{store}`, and `{files}` are filled in when they run), plus `devModeMarkers` and `generated`. Edit it when the person asks, then run the doctor. To format with another folder's Prettier, run `doctor.ts --fix --format-dir <folder>`: it rewrites the format command. Notes about this theme for other agents (sections to leave alone, naming habits) go in `.agents/themesmith.md`.
 
 ## Installing the skills elsewhere
 
