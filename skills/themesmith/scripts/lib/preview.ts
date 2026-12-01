@@ -165,7 +165,7 @@ export async function waitForSync(root: string, profile: Profile, themes: Theme[
 // it links the themes page and names the clicks.
 export function connectTip(profile: Profile, branch: string): string {
   return (
-    `Tip: connect branch \`${branch}\` from GitHub (https://${profile.store}/admin/themes > Add theme > Connect from GitHub) ` +
+    `Tip: connect branch \`${branch}\` from GitHub (https://${profile.store}/admin/themes > Import > Connect from GitHub) ` +
     'so theme editor changes are kept. Until then, the next save overwrites them.'
   )
 }
