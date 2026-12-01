@@ -8,7 +8,7 @@ Right after the save or push, before any review, send one short message:
 
 > [What changed, in the words a store owner would use: one to three bullets]
 >
-> **Preview:** [the link]
+> **Preview:** [the preview link to the page that shows the change, as SKILL.md describes; one link per page when the change shows on several]
 >
 > *[the `connectTip`, as is, when the save printed one]*
 >
