@@ -17,7 +17,7 @@ You are installing themesmith for the person you're helping, on this computer. D
 
 1. **Bun.** Run `bun --version`. If it fails, install it:
    - Mac or Linux: `curl -fsSL https://bun.sh/install | bash`, then use `~/.bun/bin/bun` until a new terminal opens.
-   - Windows (PowerShell): `powershell -c "irm bun.sh/install.ps1 | iex"`, then use `%USERPROFILE%\.bun\bin\bun.exe` until a new terminal opens.
+   - Windows (PowerShell): `powershell -c "irm bun.sh/install.ps1 | iex"`, then use `& "$env:USERPROFILE\.bun\bin\bun.exe"` in place of `bun` until a new terminal opens.
 2. **Get themesmith.** If `~/themesmith` doesn't exist, run `git clone https://github.com/Negative-Space-Dev/themesmith ~/themesmith`. If it exists, run `git -C ~/themesmith pull` instead. If Git isn't installed, install it first (Mac: `xcode-select --install`; Windows: `winget install --id Git.Git -e`; Linux: the system's package manager).
 3. **Install.** Run `bun ~/themesmith/install.ts`. It links the skills into `~/.claude/skills` (Claude Code) and `~/.agents/skills` (Codex, Cursor, and others), and installs their packages. For an agent that reads neither folder, add `--dir <that agent's skills folder>`. It prints JSON; `"ok": true` means done.
 4. **Check.** `~/.claude/skills/themesmith/SKILL.md` or `~/.agents/skills/themesmith/SKILL.md` exists.
