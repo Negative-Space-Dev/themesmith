@@ -231,8 +231,11 @@ function itemChart(title: string, items: Item[]): string {
 
 // The settings setup will save, in a few plain lines for the person to glance at. Not questions: one "OK?"
 // covers them all.
-function confirmText(s: SuggestedProfile, formatDirs: string[]): string {
+// `s` is null when the theme already has its profile: then only an open formatter choice is asked.
+function confirmText(s: SuggestedProfile | null, formatDirs: string[]): string {
   const folders = formatDirs.map((d) => (d === '.' ? 'the top folder' : d))
+  const formatter = folders.length ? [`- **Formatter:** which folder's Prettier formats the theme: ${folders.slice(0, -1).join(', ')} or ${folders.at(-1)}?`] : []
+  if (!s) return formatter.join('\n')
   return [
     `- **Store:** ${
       s.store
@@ -247,7 +250,7 @@ function confirmText(s: SuggestedProfile, formatDirs: string[]): string {
     s.mode === 'github'
       ? `- **Finished work:** goes to GitHub for review. \`${s.protectedBranches.join('`, `')}\` is never changed directly.`
       : '- **Finished work:** goes to an unpublished copy of your theme, for you to publish.',
-    ...(folders.length ? [`- **Formatter:** which folder's Prettier formats the theme: ${folders.slice(0, -1).join(', ')} or ${folders.at(-1)}?`] : []),
+    ...formatter,
   ].join('\n')
 }
 
@@ -313,6 +316,7 @@ async function fix() {
     writeFileSync(skippedPath, `${JSON.stringify([...new Set([...skippedTools(), ...remembered])])}\n`)
   }
   const formatDir = arg('--format-dir')
+  if (process.argv.includes('--format-dir') && (!formatDir || formatDir.startsWith('--'))) return { ok: false, message: '--format-dir needs a folder.' }
   const before = await inspect(formatDir)
   if (before.tooling instanceof Error) return { ok: false, message: before.tooling.message }
   const tooling0 = before.tooling
@@ -446,6 +450,7 @@ if (process.argv.includes('--update')) {
   console.log(JSON.stringify(await wait(), null, 2))
 } else {
   const r = await inspect()
+  const formatDirs = r.tooling instanceof Error ? [] : r.tooling.packageDirOptions
   console.log(
     JSON.stringify(
       {
@@ -455,7 +460,8 @@ if (process.argv.includes('--update')) {
         ...(r.newer ? { update: r.newer } : {}),
         ready: r.ready,
         chart: r.chart,
-        ...(r.suggested ? { confirm: confirmText(r.suggested, r.tooling instanceof Error ? [] : r.tooling.packageDirOptions), suggestedProfile: r.suggested } : {}),
+        ...(r.suggested || formatDirs.length ? { confirm: confirmText(r.suggested, formatDirs) } : {}),
+        ...(r.suggested ? { suggestedProfile: r.suggested } : {}),
         tools: r.tools,
         theme: r.theme,
         accounts: r.accounts,

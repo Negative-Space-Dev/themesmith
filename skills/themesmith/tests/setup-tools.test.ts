@@ -154,11 +154,12 @@ test('loads the Liquid plugin in the format command when the theme\'s Prettier c
   expect(r.profile.format[0].run).toBe('bun x prettier --config .prettierrc.json --plugin @shopify/prettier-plugin-liquid --write {files}')
 })
 
-test('never picks a Shopify app\'s folder for the theme\'s formatter, even when it has Prettier', () => {
+test('never picks a Shopify app\'s folder, or one inside it, for the theme\'s formatter, even when it has Prettier', () => {
   write('package.json', JSON.stringify({ private: true }))
   write('app/package.json', JSON.stringify({ devDependencies: { prettier: '3' } }))
+  write('app/web/package.json', JSON.stringify({ devDependencies: { prettier: '3' } }))
   write('app/shopify.app.toml', '')
-  expect(setup().packageDir).toBe('.')
+  expect(setup()).toMatchObject({ packageDir: '.', packageDirOptions: [] })
 })
 
 test('never picks a submodule\'s folder for the theme\'s formatter, even when it has Prettier', () => {
@@ -180,6 +181,8 @@ test('lists every folder with Prettier for the agent to ask, and uses the one --
   expect(refused.stderr).toContain('Pass --format-dir')
   expect(setup('--format-dir', 'web/')).toMatchObject({ packageDir: 'web', packageDirOptions: [] })
   expect(() => setup('--format-dir', 'nowhere')).toThrow("--format-dir nowhere isn't a folder with a package.json")
+  // A flag without its folder is refused, not taken as no choice.
+  expect(() => setup('--apply', '--format-dir')).toThrow('--format-dir needs a folder.')
   // Once the profile's format command runs in one of them, that's the choice.
   write('.agents/themesmith.json', JSON.stringify({ store: 'example.myshopify.com', mode: 'cli', format: [{ cwd: 'tools', run: 'bun x prettier --write {files}' }] }))
   expect(setup()).toMatchObject({ packageDir: 'tools', packageDirOptions: [] })

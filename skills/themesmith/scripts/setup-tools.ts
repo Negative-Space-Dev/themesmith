@@ -81,16 +81,20 @@ migrateLegacyNames(root)
 const apply = process.argv.includes('--apply')
 const formatDirArg = (() => {
   const i = process.argv.indexOf('--format-dir')
-  return i === -1 ? null : (process.argv[i + 1] ?? null)
+  if (i === -1) return null
+  const value = process.argv[i + 1]
+  if (!value || value.startsWith('--')) throw new Error('--format-dir needs a folder.')
+  return value
 })()
 
-// A Git submodule (a folder with its own .git) is another repository's code, so its tooling is never the theme's.
-const isSubmodule = (dir: string) => dir !== root && existsSync(join(dir, '.git'))
+// A Git submodule (a folder with its own .git) is another repository's code, and a Shopify app has its own
+// tooling, so neither they nor any folder inside them is the theme's.
+const notTheme = (dir: string) => dir !== root && (existsSync(join(dir, '.git')) || existsSync(join(dir, 'shopify.app.toml')))
 
 // Folders with a package.json, the top level first and the rest in name order: Bun lists a folder's entries in no
 // fixed order.
 function packageJsonDirs(dir: string, depth: number): string[] {
-  if (isSubmodule(dir)) return []
+  if (notTheme(dir)) return []
   const found = existsSync(join(dir, 'package.json')) ? [dir] : []
   if (depth === 0) return found
   const children = readdirSync(dir, { withFileTypes: true })
@@ -113,10 +117,9 @@ function declaredDeps(dir: string): Set<string> {
 
 // The folder named by `--format-dir`, else the one the profile's format command runs in, else the one folder that
 // has Prettier, then one with installed node_modules, then the top level. When several folders have Prettier and
-// nothing says which, the first is used for now and all are listed, for the agent to ask. A Shopify app in the
-// same repository has its own tooling, so it's never the theme's.
+// nothing says which, the first is used for now and all are listed, for the agent to ask.
 function choosePackageDir(): { dir: string; options: string[] } {
-  const dirs = packageJsonDirs(root, 2).filter((d) => !existsSync(join(d, 'shopify.app.toml')))
+  const dirs = packageJsonDirs(root, 2)
   if (formatDirArg !== null) {
     const chosen = resolve(root, formatDirArg)
     if (!dirs.includes(chosen)) {

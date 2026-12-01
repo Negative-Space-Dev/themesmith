@@ -194,6 +194,10 @@ test('asks which folder\'s Prettier formats the theme when several have it, and 
   const r = doctor(['--fix'])
   expect(r).toEqual({ ok: false, message: 'Prettier is set up in frontend, web. Ask which formats the theme, then pass it as --format-dir.' })
   expect(existsSync(join(theme, '.agents/themesmith.json'))).toBe(false)
+  expect(doctor(['--fix', '--store', 'mystore.myshopify.com', '--format-dir'])).toEqual({ ok: false, message: '--format-dir needs a folder.' })
+  // A theme with a profile but no format command is asked too.
+  profile({ format: [] })
+  expect(doctor().confirm).toBe("- **Formatter:** which folder's Prettier formats the theme: frontend or web?")
 })
 
 test('--fix loads the Liquid plugin in the format command when the theme\'s Prettier config leaves it out', () => {
