@@ -186,6 +186,16 @@ test('--fix stops before changing anything when no store is known', () => {
   expect(existsSync(join(theme, '.agents/themesmith.json'))).toBe(false)
 })
 
+test('asks which folder\'s Prettier formats the theme when several have it, and --fix waits for the answer', () => {
+  installShopify('5.0.1')
+  write(join(theme, 'README.md'), 'Run `shopify theme dev --store mystore.myshopify.com`\n')
+  for (const d of ['web', 'frontend']) write(join(theme, d, 'package.json'), JSON.stringify({ devDependencies: { prettier: '3' } }))
+  expect(doctor().confirm).toEndWith("\n- **Formatter:** which folder's Prettier formats the theme: frontend or web?")
+  const r = doctor(['--fix'])
+  expect(r).toEqual({ ok: false, message: 'Prettier is set up in frontend, web. Ask which formats the theme, then pass it as --format-dir.' })
+  expect(existsSync(join(theme, '.agents/themesmith.json'))).toBe(false)
+})
+
 test('--fix loads the Liquid plugin in the format command when the theme\'s Prettier config leaves it out', () => {
   installShopify('5.0.1')
   profile({ format: [{ cwd: '.', run: 'bun x prettier --config .prettierrc.json --write {files}' }] })

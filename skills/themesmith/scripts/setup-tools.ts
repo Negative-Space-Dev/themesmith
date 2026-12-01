@@ -1,10 +1,11 @@
 // Detects where this repo keeps its Node tooling and what formatting/checking setup is missing.
-// Without flags it only reports. With `--apply` it installs Prettier + the Liquid plugin where the repo's
+// `--format-dir <folder>` names the folder whose Prettier formats the theme, when more than one has it.
+// Without `--apply` it only reports. With `--apply` it installs Prettier + the Liquid plugin where the repo's
 // package.json already lives (or at the top level if there is none), writes missing configs, and fills
 // in .shopifyignore and the AGENTS.md rules block. Prints JSON, including the profile `format` and `checks` entries to use.
 import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join, relative } from 'node:path'
+import { join, relative, resolve } from 'node:path'
 import { pathGlob, PAGE_BUILDERS } from './lib/builders.ts'
 import { missingInstructions, writeInstructions } from './lib/instructions.ts'
 import { loadProfile, PROFILE_PATH } from './lib/profile.ts'
@@ -16,6 +17,9 @@ const EXEC: Record<PackageManager, string> = { bun: 'bun x', npm: 'npx', pnpm: '
 
 type Tooling = {
   packageDir: string
+  // Folders that each have Prettier, when there is more than one and neither `--format-dir` nor the profile says
+  // which formats the theme. The agent asks the person, then passes the answer as `--format-dir`.
+  packageDirOptions: string[]
   packageJsonExists: boolean
   packageManager: PackageManager
   missingPackages: string[]
@@ -75,13 +79,25 @@ const SETUP_DIRS = ['.agents', '.claude', '.themesmith']
 const root = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).stdout.trim() || process.cwd()
 migrateLegacyNames(root)
 const apply = process.argv.includes('--apply')
+const formatDirArg = (() => {
+  const i = process.argv.indexOf('--format-dir')
+  return i === -1 ? null : (process.argv[i + 1] ?? null)
+})()
 
+// A Git submodule (a folder with its own .git) is another repository's code, so its tooling is never the theme's.
+const isSubmodule = (dir: string) => dir !== root && existsSync(join(dir, '.git'))
+
+// Folders with a package.json, the top level first and the rest in name order: Bun lists a folder's entries in no
+// fixed order.
 function packageJsonDirs(dir: string, depth: number): string[] {
+  if (isSubmodule(dir)) return []
   const found = existsSync(join(dir, 'package.json')) ? [dir] : []
   if (depth === 0) return found
   const children = readdirSync(dir, { withFileTypes: true })
     .filter((e) => e.isDirectory() && !SKIP_DIRS.has(e.name) && !e.name.startsWith('.'))
-    .flatMap((e) => packageJsonDirs(join(dir, e.name), depth - 1))
+    .map((e) => e.name)
+    .sort()
+    .flatMap((name) => packageJsonDirs(join(dir, name), depth - 1))
   return [...found, ...children]
 }
 
@@ -95,17 +111,39 @@ function declaredDeps(dir: string): Set<string> {
   return new Set([...Object.keys(pkg.dependencies ?? {}), ...Object.keys(pkg.devDependencies ?? {})])
 }
 
-// Prefer the folder that already has Prettier, then one with installed node_modules, then the top level. A Shopify
-// app in the same repository has its own tooling, so it's never the theme's.
-function choosePackageDir(): string {
+// The folder named by `--format-dir`, else the one the profile's format command runs in, else the one folder that
+// has Prettier, then one with installed node_modules, then the top level. When several folders have Prettier and
+// nothing says which, the first is used for now and all are listed, for the agent to ask. A Shopify app in the
+// same repository has its own tooling, so it's never the theme's.
+function choosePackageDir(): { dir: string; options: string[] } {
   const dirs = packageJsonDirs(root, 2).filter((d) => !existsSync(join(d, 'shopify.app.toml')))
-  return (
-    dirs.find((d) => declaredDeps(d).has('prettier')) ??
-    dirs.find((d) => existsSync(join(d, 'node_modules'))) ??
-    dirs.find((d) => d === root) ??
-    dirs[0] ??
-    root
-  )
+  if (formatDirArg !== null) {
+    const chosen = resolve(root, formatDirArg)
+    if (!dirs.includes(chosen)) {
+      const names = dirs.map((d) => relative(root, d) || '.').join(', ')
+      throw new Error(`--format-dir ${formatDirArg} isn't a folder with a package.json${names ? `; these are: ${names}` : ''}.`)
+    }
+    return { dir: chosen, options: [] }
+  }
+  const saved = savedFormatDir()
+  if (saved && dirs.includes(saved)) return { dir: saved, options: [] }
+  const withPrettier = dirs.filter((d) => declaredDeps(d).has('prettier'))
+  if (withPrettier.length > 1) return { dir: withPrettier[0], options: withPrettier.map((d) => relative(root, d) || '.') }
+  return {
+    dir: withPrettier[0] ?? dirs.find((d) => existsSync(join(d, 'node_modules'))) ?? dirs.find((d) => d === root) ?? dirs[0] ?? root,
+    options: [],
+  }
+}
+
+// The folder the profile's format command runs in: the choice made at setup.
+function savedFormatDir(): string | null {
+  if (!existsSync(join(root, PROFILE_PATH))) return null
+  try {
+    const cwd = loadProfile(root).format[0]?.cwd
+    return cwd ? resolve(root, cwd) : null
+  } catch {
+    return null
+  }
 }
 
 function findPrettierConfig(dirs: string[]): string | null {
@@ -228,7 +266,7 @@ function readIgnores(): string[] {
 }
 
 function detect(): Tooling {
-  const packageDir = choosePackageDir()
+  const { dir: packageDir, options: packageDirOptions } = choosePackageDir()
   const deps = declaredDeps(packageDir)
   const lock = LOCKFILES.find(([file]) => existsSync(join(packageDir, file)))
   const packageRel = relative(root, packageDir)
@@ -243,6 +281,7 @@ function detect(): Tooling {
   const prettierConfig = findPrettierConfig(packageDir === root ? [root] : [packageDir, root])
   return {
     packageDir,
+    packageDirOptions,
     packageJsonExists: existsSync(join(packageDir, 'package.json')),
     packageManager,
     missingPackages: PRETTIER_PACKAGES.filter((p) => !deps.has(p)),
@@ -315,6 +354,9 @@ function applyFixes(t: Tooling): string[] {
 }
 
 const tooling = detect()
+if (apply && tooling.packageDirOptions.length > 0) {
+  throw new Error(`Prettier is set up in ${tooling.packageDirOptions.join(', ')}. Pass --format-dir with the folder that formats the theme.`)
+}
 const applied = apply ? applyFixes(tooling) : []
 const after = apply ? detect() : tooling
 const cwd = relative(root, after.packageDir) || '.'
@@ -325,6 +367,7 @@ console.log(
   JSON.stringify(
     {
       packageDir: cwd,
+      packageDirOptions: after.packageDirOptions,
       packageManager: after.packageManager,
       missingPackages: after.missingPackages,
       installed: after.installed,

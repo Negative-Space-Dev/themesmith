@@ -3,7 +3,7 @@
 //
 //   bun doctor.ts          check only; changes nothing. Prints `chart` to show the person, and when the theme
 //                          isn't set up yet, the profile setup would write (`confirm`) for them to check
-//   bun doctor.ts --fix [--store <x>.myshopify.com] [--mode github|cli] [--protected a,b]
+//   bun doctor.ts --fix [--store <x>.myshopify.com] [--mode github|cli] [--protected a,b] [--format-dir <folder>]
 //                       [--skip tool,tool] [--git-name "<name>"] [--git-email <email>]
 //                          installs and updates the tools the person agreed to (all but --skip), sets up the
 //                          theme, then starts the sign-ins and a full Theme Check in the background. Prints the
@@ -119,6 +119,7 @@ function commandFixes(profile: Profile, liquidReady: boolean | null = null): { p
 
 type Tooling = {
   packageDir: string
+  packageDirOptions: string[]
   missingPackages: string[]
   installed: boolean
   prettierConfig: string | null
@@ -132,8 +133,10 @@ type Tooling = {
   profile: Pick<Profile, 'format' | 'checks'>
 }
 
-async function setupTools(apply = false): Promise<Tooling> {
-  const r = await exec(['bun', join(SCRIPTS, 'setup-tools.ts'), ...(apply ? ['--apply'] : [])], { cwd: root, timeout: 15 * 60_000 })
+// `formatDir`: the folder whose Prettier formats the theme, when the person picked one (`--format-dir`).
+async function setupTools(apply = false, formatDir: string | null = null): Promise<Tooling> {
+  const args = [...(apply ? ['--apply'] : []), ...(formatDir ? ['--format-dir', formatDir] : [])]
+  const r = await exec(['bun', join(SCRIPTS, 'setup-tools.ts'), ...args], { cwd: root, timeout: 15 * 60_000 })
   if (!r.ok) throw new Error(r.out.split('\n').slice(-8).join('\n'))
   return JSON.parse(r.stdout) as Tooling
 }
@@ -148,7 +151,7 @@ function themeItems(profile: Profile | null, t: Tooling | Error): Item[] {
       : []),
     profile ? ok('profile', 'Themesmith settings', `${profile.store}, ${profile.mode === 'github' ? 'GitHub' : 'CLI'} mode`) : missing('profile', 'Themesmith settings', 'setup'),
     ...(profile ? [problems.length ? missing('profile commands', 'Preview and check commands', 'setup', problems.join('; ')) : ok('profile commands', 'Preview and check commands')] : []),
-    t.missingPackages.length === 0 && t.installed && t.prettierConfig ? ok('prettier', 'Code formatter (Prettier)') : missing('prettier', 'Code formatter (Prettier)', 'setup'),
+    t.packageDirOptions.length === 0 && t.missingPackages.length === 0 && t.installed && t.prettierConfig ? ok('prettier', 'Code formatter (Prettier)') : missing('prettier', 'Code formatter (Prettier)', 'setup'),
     t.themeCheckConfig && t.missingThemeCheckIgnores.length === 0 ? ok('theme check config', 'Theme Check settings') : missing('theme check config', 'Theme Check settings', 'setup'),
     t.missingIgnores.length === 0 ? ok('.shopifyignore', 'Files kept off Shopify') : missing('.shopifyignore', 'Files kept off Shopify', 'setup'),
     t.stateGitignored ? ok('.gitignore', 'Files kept out of Git') : missing('.gitignore', 'Files kept out of Git', 'setup'),
@@ -228,7 +231,8 @@ function itemChart(title: string, items: Item[]): string {
 
 // The settings setup will save, in a few plain lines for the person to glance at. Not questions: one "OK?"
 // covers them all.
-function confirmText(s: SuggestedProfile): string {
+function confirmText(s: SuggestedProfile, formatDirs: string[]): string {
+  const folders = formatDirs.map((d) => (d === '.' ? 'the top folder' : d))
   return [
     `- **Store:** ${
       s.store
@@ -243,15 +247,16 @@ function confirmText(s: SuggestedProfile): string {
     s.mode === 'github'
       ? `- **Finished work:** goes to GitHub for review. \`${s.protectedBranches.join('`, `')}\` is never changed directly.`
       : '- **Finished work:** goes to an unpublished copy of your theme, for you to publish.',
+    ...(folders.length ? [`- **Formatter:** which folder's Prettier formats the theme: ${folders.slice(0, -1).join(', ')} or ${folders.at(-1)}?`] : []),
   ].join('\n')
 }
 
-async function inspect() {
+async function inspect(formatDir: string | null = null) {
   const profile = readProfile()
   const github = await githubTheme(profile)
   const [tools, tooling, { items: accounts, liveBranch: live }, suggested, newer] = await Promise.all([
     checkTools(neededTools(github)),
-    setupTools().catch((e: Error) => e),
+    setupTools(false, formatDir).catch((e: Error) => e),
     accountItems(profile, github),
     profile ? null : suggestProfile(root),
     checkForUpdate(),
@@ -307,9 +312,13 @@ async function fix() {
     mkdirSync(dirname(skippedPath), { recursive: true })
     writeFileSync(skippedPath, `${JSON.stringify([...new Set([...skippedTools(), ...remembered])])}\n`)
   }
-  const before = await inspect()
+  const formatDir = arg('--format-dir')
+  const before = await inspect(formatDir)
   if (before.tooling instanceof Error) return { ok: false, message: before.tooling.message }
   const tooling0 = before.tooling
+  if (tooling0.packageDirOptions.length > 0) {
+    return { ok: false, message: `Prettier is set up in ${tooling0.packageDirOptions.join(', ')}. Ask which formats the theme, then pass it as --format-dir.` }
+  }
   const hashes = new Map(setupCandidates(tooling0.packageDir).map((f) => [f, hash(f)]))
 
   let profile = before.profile
@@ -330,6 +339,8 @@ async function fix() {
       generated: s.generated,
     })
   }
+  // A folder picked for an existing profile replaces its format command.
+  if (formatDir && before.profile) profile = { ...profile, format: tooling0.profile.format }
   profile = commandFixes(profile, tooling0.liquidReady).fixed
   if (before.liveBranch && !protects(profile, before.liveBranch)) profile = { ...profile, protectedBranches: [...profile.protectedBranches, before.liveBranch] }
   mkdirSync(join(root, '.agents'), { recursive: true })
@@ -348,7 +359,7 @@ async function fix() {
     ]
     // Creating the Theme Check config runs the Shopify CLI, so it waits for the CLI's install.
     if (!tooling0.themeCheckConfig && toInstall.includes('shopify')) await installs
-    const [tooling] = await Promise.all([setupTools(true), ...gitConfig])
+    const [tooling] = await Promise.all([setupTools(true, formatDir), ...gitConfig])
     return tooling
   })()
   const [installed, tooling] = await Promise.all([installs, themeSetup.catch((e: Error) => e)])
@@ -444,7 +455,7 @@ if (process.argv.includes('--update')) {
         ...(r.newer ? { update: r.newer } : {}),
         ready: r.ready,
         chart: r.chart,
-        ...(r.suggested ? { confirm: confirmText(r.suggested), suggestedProfile: r.suggested } : {}),
+        ...(r.suggested ? { confirm: confirmText(r.suggested, r.tooling instanceof Error ? [] : r.tooling.packageDirOptions), suggestedProfile: r.suggested } : {}),
         tools: r.tools,
         theme: r.theme,
         accounts: r.accounts,

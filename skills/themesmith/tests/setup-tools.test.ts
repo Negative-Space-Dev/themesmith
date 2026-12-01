@@ -15,11 +15,13 @@ function write(file: string, content = '') {
 
 function setup(...args: string[]) {
   const r = spawnSync('bun', [SETUP, ...args], { cwd: repo, encoding: 'utf8' })
+  if (r.status !== 0) throw new Error(r.stderr)
   return JSON.parse(r.stdout) as {
     missingThemeCheckIgnores: { pattern: string; reason: string }[]
     missingInstructions: string[]
     applied: string[]
     packageDir: string
+    packageDirOptions: string[]
     liquidReady: boolean | null
     profile: { format: { cwd: string; run: string }[] }
   }
@@ -157,4 +159,28 @@ test('never picks a Shopify app\'s folder for the theme\'s formatter, even when 
   write('app/package.json', JSON.stringify({ devDependencies: { prettier: '3' } }))
   write('app/shopify.app.toml', '')
   expect(setup().packageDir).toBe('.')
+})
+
+test('never picks a submodule\'s folder for the theme\'s formatter, even when it has Prettier', () => {
+  write('package.json', JSON.stringify({ private: true }))
+  write('a-cart/package.json', JSON.stringify({ devDependencies: { prettier: '3' } }))
+  write('a-cart/.git', 'gitdir: ../.git/modules/a-cart\n')
+  write('frontend/package.json', JSON.stringify({ devDependencies: { prettier: '3' } }))
+  expect(setup()).toMatchObject({ packageDir: 'frontend', packageDirOptions: [] })
+})
+
+test('lists every folder with Prettier for the agent to ask, and uses the one --format-dir or the profile names', () => {
+  write('package.json', JSON.stringify({ private: true }))
+  for (const d of ['web', 'tools', 'frontend']) write(`${d}/package.json`, JSON.stringify({ devDependencies: { prettier: '3' } }))
+  // In name order, whatever order the folders are listed in.
+  expect(setup()).toMatchObject({ packageDir: 'frontend', packageDirOptions: ['frontend', 'tools', 'web'] })
+  // Setting up stops until the folder is picked, so nothing is installed into the wrong one.
+  const refused = spawnSync('bun', [SETUP, '--apply'], { cwd: repo, encoding: 'utf8' })
+  expect(refused.status).not.toBe(0)
+  expect(refused.stderr).toContain('Pass --format-dir')
+  expect(setup('--format-dir', 'web/')).toMatchObject({ packageDir: 'web', packageDirOptions: [] })
+  expect(() => setup('--format-dir', 'nowhere')).toThrow("--format-dir nowhere isn't a folder with a package.json")
+  // Once the profile's format command runs in one of them, that's the choice.
+  write('.agents/themesmith.json', JSON.stringify({ store: 'example.myshopify.com', mode: 'cli', format: [{ cwd: 'tools', run: 'bun x prettier --write {files}' }] }))
+  expect(setup()).toMatchObject({ packageDir: 'tools', packageDirOptions: [] })
 })
