@@ -26,6 +26,6 @@ If the branch has no pull request yet, open one against the default branch with 
 
 - **What changed**: plain words a store owner would use ("The homepage banner now shows the fall sale headline").
 - **Review**: what the code check fixed, and the findings left for the reviewer from `.themesmith/review-notes.md`, each with its rule ID and `path:line`. Findings that were already in the code before this change go under a separate "Already in the code" heading.
-- **Preview**: the branch's `preview` link from the last save.
+- **Preview**: the branch's `preview` link from the last save, pointed at the page that shows the change (one link per page when it shows on several).
 
 Tell the person the pull request link, that any review tools set up on the repository will comment on it, and that merging it publishes the change to the live store.
