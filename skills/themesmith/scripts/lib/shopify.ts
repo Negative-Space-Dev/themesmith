@@ -89,14 +89,40 @@ export function runShopifyJson<T>(args: string[], options: { cwd: string; timeou
 }
 
 // The same, without blocking, so it can run while other work happens.
-export async function runShopifyJsonAsync<T>(args: string[], options: { cwd: string; timeout?: number }): Promise<JsonOutcome<T>> {
+// `stallTimeout` stops it once it has printed nothing for that long (pass --verbose so it prints as it works),
+// and `log` keeps what it printed.
+export async function runShopifyJsonAsync<T>(args: string[], options: { cwd: string; timeout?: number; stallTimeout?: number; log?: string }): Promise<JsonOutcome<T>> {
   const command = shopifyCommand()
   if (!command) return { kind: 'error', error: { type: 'abort', message: NOT_INSTALLED }, verifyUrl: null }
   const linked = checkablePath(args, options.cwd)
   try {
-    return parseJsonOutcome<T>(await exec([...command, ...linked.args, '--json'], options))
+    // Analytics would add a network call to every command that it doesn't need.
+    const r = await exec([...command, ...linked.args, '--json'], { ...options, env: { SHOPIFY_CLI_NO_ANALYTICS: '1' } })
+    if (r.stopped) return { kind: 'error', error: stoppedError(r.stopped, r.stderr, options), verifyUrl: null }
+    return parseJsonOutcome<T>(r)
   } finally {
     linked.done()
+  }
+}
+
+// Names what the CLI was last doing, from its last progress or diagnostic event, and where its log is.
+function stoppedError(stopped: 'stalled' | 'timeout', stderr: string, options: { timeout?: number; stallTimeout?: number; log?: string }): ShopifyError {
+  const last = stderr
+    .split('\n')
+    .flatMap((line) => {
+      try {
+        const message = (JSON.parse(line) as { message?: string }).message
+        return message ? [message.split('\n')[0]!.trim()] : []
+      } catch {
+        return []
+      }
+    })
+    .at(-1)
+  const seconds = (ms = 0) => Math.round(ms / 1000)
+  const why = stopped === 'stalled' ? `stopped responding: it printed nothing for ${seconds(options.stallTimeout)} seconds` : `ran past ${seconds(options.timeout)} seconds`
+  return {
+    type: stopped,
+    message: [`The Shopify CLI ${why}, so it was stopped.`, last && `Its last step was "${last}".`, options.log && `Its log is at ${options.log}.`].filter(Boolean).join(' '),
   }
 }
 
@@ -129,7 +155,8 @@ function diagnostics(stderr: string): string {
         const event = JSON.parse(line) as { type?: string; level?: string; message?: string }
         return event.type === 'diagnostic' && event.level === 'error' && event.message ? [event.message] : []
       } catch {
-        return line.trim() ? [line.trim()] : []
+        // Lines like <claude-code-hint ... /> are notes for an agent's host, not errors.
+        return line.trim() && !line.trim().startsWith('<claude-code-hint') ? [line.trim()] : []
       }
     })
     .join('\n')

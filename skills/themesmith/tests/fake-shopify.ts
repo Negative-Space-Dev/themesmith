@@ -1,7 +1,8 @@
 // Stands in for Shopify CLI 5's `shopify theme list|pull|push --json` in tests. Themes live under
 // $FAKE_SHOPIFY/themes/<id>/, their list in $FAKE_SHOPIFY/themes.json, and every call is appended to
 // $FAKE_SHOPIFY/calls.log. Creating $FAKE_SHOPIFY/verify makes every command stop for identity verification, as
-// the real CLI does without a terminal. A theme file containing FAIL_UPLOAD makes a push partial.
+// the real CLI does without a terminal. A theme file containing FAIL_UPLOAD makes a push partial. Each line of
+// $FAKE_SHOPIFY/stall is one push that prints a progress event and then hangs, as the real CLI sometimes has.
 // `push --development --development-context <name>` uploads to the development theme of that name, making it
 // on first use; `pull --only <file>` (repeatable) pulls just those files.
 import { appendFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -82,49 +83,56 @@ if (command === 'list') {
   result({ themes: list.filter((t) => ids.includes(String(t.id))).map((t) => out(t)) })
 } else if (command === 'push') {
   if (args.includes('--live') || args.includes('--publish')) process.exit(99)
-  let theme: Theme
-  if (args.includes('--development')) {
-    const context = flag('--development-context')!
-    if (context.length > 50) fail('Name is too long (maximum is 50 characters)')
-    theme = list.find((t) => t.role === 'development' && t.name === context) ?? { id: Math.max(...list.map((t) => Number(t.id))) + 1, name: context, role: 'development' }
-    if (!list.includes(theme)) {
+  const stalls = existsSync(join(home, 'stall')) ? readFileSync(join(home, 'stall'), 'utf8').split('\n').filter(Boolean) : []
+  if (stalls.length > 0) {
+    writeFileSync(join(home, 'stall'), stalls.slice(1).join('\n'))
+    console.error(JSON.stringify({ type: 'progress', status: 'started', message: 'Uploading files to remote theme [0%]' }))
+    setInterval(() => {}, 60_000)
+  } else {
+    let theme: Theme
+    if (args.includes('--development')) {
+      const context = flag('--development-context')!
+      if (context.length > 50) fail('Name is too long (maximum is 50 characters)')
+      theme = list.find((t) => t.role === 'development' && t.name === context) ?? { id: Math.max(...list.map((t) => Number(t.id))) + 1, name: context, role: 'development' }
+      if (!list.includes(theme)) {
+        list.push(theme)
+        writeFileSync(listPath, JSON.stringify(list))
+      }
+    } else if (args.includes('--unpublished')) {
+      theme = { id: Math.max(...list.map((t) => Number(t.id))) + 1, name: flag('--theme')!, role: 'unpublished' }
       list.push(theme)
       writeFileSync(listPath, JSON.stringify(list))
-    }
-  } else if (args.includes('--unpublished')) {
-    theme = { id: Math.max(...list.map((t) => Number(t.id))) + 1, name: flag('--theme')!, role: 'unpublished' }
-    list.push(theme)
-    writeFileSync(listPath, JSON.stringify(list))
-  } else theme = target()
-  // The real CLI asks before pushing to the live theme, which fails without a terminal.
-  if (theme.role === 'live' && !args.includes('--allow-live')) process.exit(98)
-  const root = flag('--path')!
-  const dest = join(home, 'themes', String(theme.id))
-  const issues: { filePath: string; message: string }[] = []
-  // Like the real CLI without --nodelete, the theme ends up matching the folder, except that a file that fails
-  // to upload keeps its previous version.
-  const previous = new Map(existsSync(dest) ? files(dest).map((f) => [f, readFileSync(join(dest, f))] as const) : [])
-  rmSync(dest, { recursive: true, force: true })
-  for (const top of THEME_DIRS) {
-    if (!existsSync(join(root, top))) continue
-    for (const f of files(root, top)) {
-      if (ignored(root, f)) continue
-      const content = readFileSync(join(root, f), 'utf8')
-      if (content.includes('FAIL_UPLOAD')) {
-        issues.push({ filePath: f, message: 'Liquid syntax error' })
-        const kept = previous.get(f)
-        if (kept) {
-          mkdirSync(join(dest, f, '..'), { recursive: true })
-          writeFileSync(join(dest, f), kept)
+    } else theme = target()
+    // The real CLI asks before pushing to the live theme, which fails without a terminal.
+    if (theme.role === 'live' && !args.includes('--allow-live')) process.exit(98)
+    const root = flag('--path')!
+    const dest = join(home, 'themes', String(theme.id))
+    const issues: { filePath: string; message: string }[] = []
+    // Like the real CLI without --nodelete, the theme ends up matching the folder, except that a file that fails
+    // to upload keeps its previous version.
+    const previous = new Map(existsSync(dest) ? files(dest).map((f) => [f, readFileSync(join(dest, f))] as const) : [])
+    rmSync(dest, { recursive: true, force: true })
+    for (const top of THEME_DIRS) {
+      if (!existsSync(join(root, top))) continue
+      for (const f of files(root, top)) {
+        if (ignored(root, f)) continue
+        const content = readFileSync(join(root, f), 'utf8')
+        if (content.includes('FAIL_UPLOAD')) {
+          issues.push({ filePath: f, message: 'Liquid syntax error' })
+          const kept = previous.get(f)
+          if (kept) {
+            mkdirSync(join(dest, f, '..'), { recursive: true })
+            writeFileSync(join(dest, f), kept)
+          }
+          continue
         }
-        continue
+        mkdirSync(join(dest, f, '..'), { recursive: true })
+        // Like Shopify, drop settings the theme doesn't know about from pushed JSON.
+        writeFileSync(join(dest, f), f.endsWith('.json') ? content.split('\n').filter((l) => !l.includes('unknown_setting')).join('\n') : content)
       }
-      mkdirSync(join(dest, f, '..'), { recursive: true })
-      // Like Shopify, drop settings the theme doesn't know about from pushed JSON.
-      writeFileSync(join(dest, f), f.endsWith('.json') ? content.split('\n').filter((l) => !l.includes('unknown_setting')).join('\n') : content)
     }
+    result({ status: issues.length > 0 ? 'partial' : 'success', changed: true, theme: withUrls(theme), issues }, issues.length > 0 ? 1 : 0)
   }
-  result({ status: issues.length > 0 ? 'partial' : 'success', changed: true, theme: withUrls(theme), issues }, issues.length > 0 ? 1 : 0)
 } else {
   fail(`fake shopify: unsupported ${args.join(' ')}`)
 }

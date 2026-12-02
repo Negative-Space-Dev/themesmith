@@ -62,7 +62,7 @@ beforeEach(() => {
   mkdirSync(join(repo, 'sections'))
   writeFileSync(join(repo, 'snippets/vite-tag.liquid'), BUILT_TAG)
   writeFileSync(join(repo, 'sections/hero.liquid'), '<h1>Old</h1>\n')
-  writeFileSync(join(repo, '.gitignore'), 'format.log\n')
+  writeFileSync(join(repo, '.gitignore'), 'format.log\n.themesmith/\n')
   mkdirSync(join(repo, '.agents'), { recursive: true })
   setProfile(fixBuild())
   git(repo, 'add', '-A')
@@ -151,7 +151,7 @@ test('runs profile checks with {skill} replaced by the folder this skill is inst
   const profile = JSON.parse(readFileSync(join(repo, '.agents/themesmith.json'), 'utf8'))
   profile.checks = [{ cwd: '.', run: `${bunCommand(dir, 'check', "require('fs').writeFileSync('check.log', process.argv[2])\n")} {skill}` }]
   writeFileSync(join(repo, '.agents/themesmith.json'), JSON.stringify(profile))
-  writeFileSync(join(repo, '.gitignore'), 'format.log\ncheck.log\n')
+  writeFileSync(join(repo, '.gitignore'), 'format.log\ncheck.log\n.themesmith/\n')
   writeFileSync(join(repo, 'sections/hero.liquid'), '<h1>New</h1>\n')
   expect(save('--message', 'Update hero text').result.ok).toBe(true)
   expect(readFileSync(join(repo, 'check.log'), 'utf8')).toBe(SKILL_DIR)
@@ -518,3 +518,27 @@ test('an empty build folder that is not a submodule still stops the save', () =>
   expect(code).toBe(1)
   expect(result.steps.at(-1)).toMatchObject({ step: 'build', ok: false })
 })
+
+test('stops a preview upload that hangs and runs it again', () => {
+  writeFileSync(join(shop, 'stall'), 'once\n')
+  writeFileSync(join(repo, 'sections/hero.liquid'), '<h1>New</h1>\n')
+  const started = Date.now()
+  const r = spawnSync('bun', [join(SKILL_DIR, 'scripts/save.ts'), '--message', 'Update hero text'], { cwd: repo, encoding: 'utf8', env: { ...env(), THEMESMITH_STALL_SECONDS: '2' } })
+  expect(JSON.parse(r.stdout)).toMatchObject({ ok: true, preview: 'https://example.myshopify.com/?preview_theme_id=101' })
+  expect(Date.now() - started).toBeLessThan(30_000)
+  expect(readFileSync(join(shop, 'calls.log'), 'utf8').match(/^theme push /gm)).toHaveLength(2)
+  expect(readFileSync(join(repo, '.themesmith/jobs/shopify-theme-push.stalled.log'), 'utf8')).toContain('Uploading files to remote theme [0%]')
+}, 30_000)
+
+test('says where a preview upload got stuck when it hangs again', () => {
+  writeFileSync(join(shop, 'stall'), 'once\ntwice\n')
+  writeFileSync(join(repo, 'sections/hero.liquid'), '<h1>New</h1>\n')
+  const r = spawnSync('bun', [join(SKILL_DIR, 'scripts/save.ts'), '--message', 'Update hero text'], { cwd: repo, encoding: 'utf8', env: { ...env(), THEMESMITH_STALL_SECONDS: '2' } })
+  const result = JSON.parse(r.stdout) as { ok: boolean; steps: { step: string; ok: boolean; detail?: string }[] }
+  expect(result.ok).toBe(false)
+  const preview = result.steps.at(-1)!
+  expect(preview.step).toBe('preview')
+  expect(preview.detail).toContain('printed nothing for 2 seconds')
+  expect(preview.detail).toContain('Its last step was "Uploading files to remote theme [0%]"')
+  expect(preview.detail).toContain('shopify-theme-push.log')
+}, 30_000)

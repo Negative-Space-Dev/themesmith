@@ -10,7 +10,7 @@
 //
 // Only `save.ts` updates the preview, after its build and checks, so it never holds dev-mode files.
 import { createHash } from 'node:crypto'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join, relative } from 'node:path'
 import { exec } from './exec.ts'
@@ -66,8 +66,20 @@ const links = (profile: Profile, theme: Theme, kind: Preview['kind']): Preview =
   editor: `https://${profile.store}/admin/themes/${theme.id}/editor`,
 })
 
+// A push or pull normally takes seconds. --verbose makes the CLI print each request as it goes, so a CLI that
+// prints nothing for this long is stuck, and its log (.themesmith/jobs/shopify-theme-<command>.log) shows where.
+const STALL_SECONDS = Number(process.env.THEMESMITH_STALL_SECONDS ?? 120)
+
 async function cli<T>(root: string, profile: Profile, ...args: string[]): Promise<{ ok: true; exitedOk: boolean; result: T } | Failure> {
-  const r = await runShopifyJsonAsync<T>(['theme', ...args, '--store', profile.store, '--no-input', '--no-color'], { cwd: root, timeout: 15 * 60_000 })
+  const log = join(root, '.themesmith', 'jobs', `shopify-theme-${args[0]}.log`)
+  const run = () =>
+    runShopifyJsonAsync<T>(['theme', ...args, '--store', profile.store, '--no-input', '--no-color', '--verbose'], { cwd: root, timeout: 15 * 60_000, stallTimeout: STALL_SECONDS * 1000, log })
+  let r = await run()
+  // A stuck CLI has gone through right away when run again. Every theme command here is safe to repeat.
+  if (r.kind === 'error' && r.error.type === 'stalled') {
+    renameSync(log, log.replace(/\.log$/, '.stalled.log'))
+    r = await run()
+  }
   if (r.kind === 'result') return { ok: true, exitedOk: r.exitedOk, result: r.result }
   return r.verifyUrl
     ? { ok: false, step: 'preview', message: 'Shopify needs to confirm who you are before it continues.', verifyUrl: r.verifyUrl }
