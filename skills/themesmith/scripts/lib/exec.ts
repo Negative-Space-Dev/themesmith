@@ -1,9 +1,13 @@
 // Runs commands without blocking, so independent work (checks, installs, builds) can run at the same time.
-import { closeSync, mkdirSync, openSync } from 'node:fs'
+import { closeSync, mkdirSync, openSync, writeSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
-export type ExecResult = { ok: boolean; code: number | null; stdout: string; stderr: string; out: string }
-export type ExecOptions = { cwd?: string; env?: Record<string, string | undefined>; timeout?: number }
+// `stopped` says why a command was killed: it printed nothing for `stallTimeout` ms, or ran past `timeout` ms.
+export type ExecResult = { ok: boolean; code: number | null; stdout: string; stderr: string; out: string; stopped?: 'stalled' | 'timeout' }
+// `log` gets the command's stderr as it arrives, each line cut to LOG_LINE characters.
+export type ExecOptions = { cwd?: string; env?: Record<string, string | undefined>; timeout?: number; stallTimeout?: number; log?: string }
+
+const LOG_LINE = 500
 
 const windows = process.platform === 'win32'
 
@@ -18,12 +22,12 @@ export function shellArgs(command: string): string[] {
 const verbatim = (cmd: string[]) => windows && cmd[0] === 'cmd.exe'
 
 export async function exec(cmd: string[], options: ExecOptions = {}): Promise<ExecResult> {
+  const log = options.log ? openLog(options.log) : null
   let proc
   try {
     proc = Bun.spawn(cmd, {
       cwd: options.cwd,
       env: options.env ? { ...process.env, ...options.env } : undefined,
-      timeout: options.timeout,
       windowsVerbatimArguments: verbatim(cmd),
       stdin: 'ignore',
       stdout: 'pipe',
@@ -32,10 +36,77 @@ export async function exec(cmd: string[], options: ExecOptions = {}): Promise<Ex
   } catch (error) {
     // The program doesn't exist.
     const message = (error as Error).message
+    log?.close()
     return { ok: false, code: null, stdout: '', stderr: message, out: message }
   }
-  const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited])
-  return { ok: code === 0, code, stdout, stderr, out: `${stdout}${stderr}`.trim() }
+  const started = Date.now()
+  let heard = started
+  let stopped: ExecResult['stopped']
+  const watch = (options.stallTimeout || options.timeout) && setInterval(() => {
+    const now = Date.now()
+    if (options.stallTimeout && now - heard >= options.stallTimeout) stopped = 'stalled'
+    else if (options.timeout && now - started >= options.timeout) stopped = 'timeout'
+    if (stopped) proc.kill('SIGKILL')
+  }, Math.min(1_000, options.stallTimeout ?? 1_000, options.timeout ?? 1_000))
+  const read = async (stream: ReadableStream<Uint8Array>, onText?: (text: string) => void) => {
+    const decoder = new TextDecoder()
+    let text = ''
+    for await (const chunk of stream) {
+      heard = Date.now()
+      const part = decoder.decode(chunk, { stream: true })
+      text += part
+      onText?.(part)
+    }
+    return text + decoder.decode()
+  }
+  try {
+    const [stdout, stderr, code] = await Promise.all([read(proc.stdout), read(proc.stderr, log?.write), proc.exited])
+    return { ok: code === 0 && !stopped, code, stdout, stderr, out: `${stdout}${stderr}`.trim(), ...(stopped ? { stopped } : {}) }
+  } finally {
+    if (watch) clearInterval(watch)
+    log?.close()
+  }
+}
+
+// Writes whole lines, each cut short, so a verbose command's log stays small enough to keep. The log is only
+// evidence: if it can't be opened or written (a full disk), the command runs on without it.
+function openLog(path: string): { write: (text: string) => void; close: () => void } | null {
+  let fd: number | null
+  try {
+    mkdirSync(dirname(path), { recursive: true })
+    fd = openSync(path, 'w')
+  } catch {
+    return null
+  }
+  let partial = ''
+  const shut = () => {
+    const open = fd
+    fd = null
+    try {
+      if (open !== null) closeSync(open)
+    } catch {
+      // A close can report a deferred write error; the log just ends there.
+    }
+  }
+  const line = (l: string) => {
+    if (fd === null) return
+    try {
+      writeSync(fd, `${l.length > LOG_LINE ? `${l.slice(0, LOG_LINE)}…` : l}\n`)
+    } catch {
+      shut()
+    }
+  }
+  return {
+    write: (text) => {
+      const lines = (partial + text).split('\n')
+      partial = lines.pop()!
+      lines.forEach(line)
+    },
+    close: () => {
+      if (partial) line(partial)
+      shut()
+    },
+  }
 }
 
 export function sh(command: string, options: ExecOptions = {}): Promise<ExecResult> {
