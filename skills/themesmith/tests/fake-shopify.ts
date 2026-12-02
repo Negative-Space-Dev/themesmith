@@ -86,8 +86,10 @@ if (command === 'list') {
   const stalls = existsSync(join(home, 'stall')) ? readFileSync(join(home, 'stall'), 'utf8').split('\n').filter(Boolean) : []
   if (stalls.length > 0) {
     writeFileSync(join(home, 'stall'), stalls.slice(1).join('\n'))
-    console.error(JSON.stringify({ type: 'progress', status: 'started', message: 'Uploading files to remote theme [0%]' }))
-    setInterval(() => {}, 60_000)
+    // Like the real CLI, it keeps reprinting where it is stuck.
+    const stuck = () => console.error(JSON.stringify({ type: 'progress', timestamp: new Date().toISOString(), status: 'updated', message: 'Uploading files to remote theme [97%]' }))
+    stuck()
+    setInterval(stuck, 200)
   } else {
     let theme: Theme
     if (args.includes('--development')) {
