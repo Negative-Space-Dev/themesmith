@@ -66,9 +66,12 @@ const links = (profile: Profile, theme: Theme, kind: Preview['kind']): Preview =
   editor: `https://${profile.store}/admin/themes/${theme.id}/editor`,
 })
 
-// A push or pull normally takes seconds. --verbose makes the CLI print each request as it goes, so a CLI that
-// prints nothing for this long is stuck, and its log (.themesmith/jobs/shopify-theme-<command>.log) shows where.
-const STALL_SECONDS = Number(process.env.THEMESMITH_STALL_SECONDS ?? 120)
+// --verbose makes the CLI print each request as it goes: a healthy push never went 4 seconds without a new line.
+// So a CLI that prints nothing new for this long is stuck, most often on one upload request that never gets an
+// answer and has no timeout of its own. Its log (.themesmith/jobs/shopify-theme-<command>.log) shows where.
+const STALL_SECONDS = Number(process.env.THEMESMITH_STALL_SECONDS ?? 30)
+// Stuck uploads come in bursts: two or three runs in a row have hung, then the next went through.
+const STALL_RETRIES = 3
 
 // What a CLI event line reports, without its timestamp, so the same message printed again isn't progress.
 function eventMessage(line: string): string {
@@ -84,8 +87,8 @@ async function cli<T>(root: string, profile: Profile, ...args: string[]): Promis
   const run = () =>
     runShopifyJsonAsync<T>(['theme', ...args, '--store', profile.store, '--no-input', '--no-color', '--verbose'], { cwd: root, timeout: 15 * 60_000, stallTimeout: STALL_SECONDS * 1000, log, progress: eventMessage })
   let r = await run()
-  // A stuck CLI has gone through right away when run again. Every theme command here is safe to repeat.
-  if (r.kind === 'error' && r.error.type === 'stalled') {
+  // Every theme command here is safe to repeat, and a push only uploads what the theme doesn't have yet.
+  for (let retry = 0; retry < STALL_RETRIES && r.kind === 'error' && r.error.type === 'stalled'; retry++) {
     renameSync(log, log.replace(/\.log$/, '.stalled.log'))
     r = await run()
   }

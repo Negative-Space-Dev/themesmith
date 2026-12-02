@@ -530,8 +530,16 @@ test('stops a preview upload that hangs and runs it again', () => {
   expect(readFileSync(join(repo, '.themesmith/jobs/shopify-theme-push.stalled.log'), 'utf8')).toContain('Uploading files to remote theme [97%]')
 }, 30_000)
 
-test('says where a preview upload got stuck when it hangs again', () => {
-  writeFileSync(join(shop, 'stall'), 'once\ntwice\n')
+test('keeps running a preview upload again while it hangs a few times in a row', () => {
+  writeFileSync(join(shop, 'stall'), '1\n2\n3\n')
+  writeFileSync(join(repo, 'sections/hero.liquid'), '<h1>New</h1>\n')
+  const r = spawnSync('bun', [join(SKILL_DIR, 'scripts/save.ts'), '--message', 'Update hero text'], { cwd: repo, encoding: 'utf8', env: { ...env(), THEMESMITH_STALL_SECONDS: '2' } })
+  expect(JSON.parse(r.stdout)).toMatchObject({ ok: true, preview: 'https://example.myshopify.com/?preview_theme_id=101' })
+  expect(readFileSync(join(shop, 'calls.log'), 'utf8').match(/^theme push /gm)).toHaveLength(4)
+}, 30_000)
+
+test('says where a preview upload got stuck when it keeps hanging', () => {
+  writeFileSync(join(shop, 'stall'), '1\n2\n3\n4\n')
   writeFileSync(join(repo, 'sections/hero.liquid'), '<h1>New</h1>\n')
   const r = spawnSync('bun', [join(SKILL_DIR, 'scripts/save.ts'), '--message', 'Update hero text'], { cwd: repo, encoding: 'utf8', env: { ...env(), THEMESMITH_STALL_SECONDS: '2' } })
   const result = JSON.parse(r.stdout) as { ok: boolean; steps: { step: string; ok: boolean; detail?: string }[] }
