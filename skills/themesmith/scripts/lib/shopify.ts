@@ -131,7 +131,7 @@ function parseJsonOutcome<T>(r: { ok: boolean; stdout: string; stderr: string; o
   try {
     doc = JSON.parse(r.stdout)
   } catch {
-    return { kind: 'error', error: { type: 'external', message: diagnostics(r.stderr) || r.out || 'The Shopify CLI printed nothing.' }, verifyUrl: null }
+    return { kind: 'error', error: { type: 'external', message: diagnostics(r.stderr) || withoutHints(r.out) || 'The Shopify CLI printed nothing.' }, verifyUrl: null }
   }
   if (typeof doc === 'object' && doc !== null && 'error' in doc) {
     const error = (doc as { error: ShopifyError }).error
@@ -147,6 +147,15 @@ function verificationUrl(error: ShopifyError): string | null {
   return JSON.stringify(error).match(/https:\/\/[^\s"'\\)\]]+/)?.[0] ?? null
 }
 
+// Lines like <claude-code-hint ... /> are notes for an agent's host, not errors.
+const isHint = (line: string) => line.trim().startsWith('<claude-code-hint')
+const withoutHints = (text: string) =>
+  text
+    .split('\n')
+    .filter((line) => !isHint(line))
+    .join('\n')
+    .trim()
+
 function diagnostics(stderr: string): string {
   return stderr
     .split('\n')
@@ -155,8 +164,7 @@ function diagnostics(stderr: string): string {
         const event = JSON.parse(line) as { type?: string; level?: string; message?: string }
         return event.type === 'diagnostic' && event.level === 'error' && event.message ? [event.message] : []
       } catch {
-        // Lines like <claude-code-hint ... /> are notes for an agent's host, not errors.
-        return line.trim() && !line.trim().startsWith('<claude-code-hint') ? [line.trim()] : []
+        return line.trim() && !isHint(line) ? [line.trim()] : []
       }
     })
     .join('\n')

@@ -22,6 +22,7 @@ export function shellArgs(command: string): string[] {
 const verbatim = (cmd: string[]) => windows && cmd[0] === 'cmd.exe'
 
 export async function exec(cmd: string[], options: ExecOptions = {}): Promise<ExecResult> {
+  const log = options.log ? openLog(options.log) : null
   let proc
   try {
     proc = Bun.spawn(cmd, {
@@ -35,6 +36,7 @@ export async function exec(cmd: string[], options: ExecOptions = {}): Promise<Ex
   } catch (error) {
     // The program doesn't exist.
     const message = (error as Error).message
+    log?.close()
     return { ok: false, code: null, stdout: '', stderr: message, out: message }
   }
   const started = Date.now()
@@ -46,7 +48,6 @@ export async function exec(cmd: string[], options: ExecOptions = {}): Promise<Ex
     else if (options.timeout && now - started >= options.timeout) stopped = 'timeout'
     if (stopped) proc.kill('SIGKILL')
   }, Math.min(1_000, options.stallTimeout ?? 1_000, options.timeout ?? 1_000))
-  const log = options.log ? openLog(options.log) : null
   const read = async (stream: ReadableStream<Uint8Array>, onText?: (text: string) => void) => {
     const decoder = new TextDecoder()
     let text = ''
@@ -67,12 +68,26 @@ export async function exec(cmd: string[], options: ExecOptions = {}): Promise<Ex
   }
 }
 
-// Writes whole lines, each cut short, so a verbose command's log stays small enough to keep.
-function openLog(path: string): { write: (text: string) => void; close: () => void } {
-  mkdirSync(dirname(path), { recursive: true })
-  const fd = openSync(path, 'w')
+// Writes whole lines, each cut short, so a verbose command's log stays small enough to keep. The log is only
+// evidence: if it can't be opened or written (a full disk), the command runs on without it.
+function openLog(path: string): { write: (text: string) => void; close: () => void } | null {
+  let fd: number | null
+  try {
+    mkdirSync(dirname(path), { recursive: true })
+    fd = openSync(path, 'w')
+  } catch {
+    return null
+  }
   let partial = ''
-  const line = (l: string) => writeSync(fd, `${l.length > LOG_LINE ? `${l.slice(0, LOG_LINE)}…` : l}\n`)
+  const line = (l: string) => {
+    if (fd === null) return
+    try {
+      writeSync(fd, `${l.length > LOG_LINE ? `${l.slice(0, LOG_LINE)}…` : l}\n`)
+    } catch {
+      closeSync(fd)
+      fd = null
+    }
+  }
   return {
     write: (text) => {
       const lines = (partial + text).split('\n')
@@ -81,7 +96,8 @@ function openLog(path: string): { write: (text: string) => void; close: () => vo
     },
     close: () => {
       if (partial) line(partial)
-      closeSync(fd)
+      if (fd !== null) closeSync(fd)
+      fd = null
     },
   }
 }
