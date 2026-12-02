@@ -2,10 +2,19 @@
 import { closeSync, mkdirSync, openSync, writeSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
-// `stopped` says why a command was killed: it printed nothing for `stallTimeout` ms, or ran past `timeout` ms.
+// `stopped` says why a command was killed: it made no progress for `stallTimeout` ms, or ran past `timeout` ms.
 export type ExecResult = { ok: boolean; code: number | null; stdout: string; stderr: string; out: string; stopped?: 'stalled' | 'timeout' }
-// `log` gets the command's stderr as it arrives, each line cut to LOG_LINE characters.
-export type ExecOptions = { cwd?: string; env?: Record<string, string | undefined>; timeout?: number; stallTimeout?: number; log?: string }
+// `log` gets the command's stderr as it arrives, each line cut to LOG_LINE characters. `progress` names what a
+// stderr line reports; a line that only repeats the previous one's report isn't progress (the Shopify CLI
+// reprints "Uploading files to remote theme [97%]" every second while an upload is stuck).
+export type ExecOptions = {
+  cwd?: string
+  env?: Record<string, string | undefined>
+  timeout?: number
+  stallTimeout?: number
+  log?: string
+  progress?: (line: string) => string
+}
 
 const LOG_LINE = 500
 
@@ -48,19 +57,31 @@ export async function exec(cmd: string[], options: ExecOptions = {}): Promise<Ex
     else if (options.timeout && now - started >= options.timeout) stopped = 'timeout'
     if (stopped) proc.kill('SIGKILL')
   }, Math.min(1_000, options.stallTimeout ?? 1_000, options.timeout ?? 1_000))
-  const read = async (stream: ReadableStream<Uint8Array>, onText?: (text: string) => void) => {
+  const report = options.progress ?? ((line: string) => line)
+  let lastReport: string | undefined
+  let partial = ''
+  const onStderr = (text: string) => {
+    log?.write(text)
+    const lines = (partial + text).split('\n')
+    partial = lines.pop()!
+    for (const line of lines) {
+      const now = report(line)
+      if (now !== lastReport) heard = Date.now()
+      lastReport = now
+    }
+  }
+  const read = async (stream: ReadableStream<Uint8Array>, onText: (text: string) => void) => {
     const decoder = new TextDecoder()
     let text = ''
     for await (const chunk of stream) {
-      heard = Date.now()
       const part = decoder.decode(chunk, { stream: true })
       text += part
-      onText?.(part)
+      onText(part)
     }
     return text + decoder.decode()
   }
   try {
-    const [stdout, stderr, code] = await Promise.all([read(proc.stdout), read(proc.stderr, log?.write), proc.exited])
+    const [stdout, stderr, code] = await Promise.all([read(proc.stdout, () => (heard = Date.now())), read(proc.stderr, onStderr), proc.exited])
     return { ok: code === 0 && !stopped, code, stdout, stderr, out: `${stdout}${stderr}`.trim(), ...(stopped ? { stopped } : {}) }
   } finally {
     if (watch) clearInterval(watch)

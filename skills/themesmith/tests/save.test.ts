@@ -527,7 +527,7 @@ test('stops a preview upload that hangs and runs it again', () => {
   expect(JSON.parse(r.stdout)).toMatchObject({ ok: true, preview: 'https://example.myshopify.com/?preview_theme_id=101' })
   expect(Date.now() - started).toBeLessThan(30_000)
   expect(readFileSync(join(shop, 'calls.log'), 'utf8').match(/^theme push /gm)).toHaveLength(2)
-  expect(readFileSync(join(repo, '.themesmith/jobs/shopify-theme-push.stalled.log'), 'utf8')).toContain('Uploading files to remote theme [0%]')
+  expect(readFileSync(join(repo, '.themesmith/jobs/shopify-theme-push.stalled.log'), 'utf8')).toContain('Uploading files to remote theme [97%]')
 }, 30_000)
 
 test('says where a preview upload got stuck when it hangs again', () => {
@@ -539,6 +539,6 @@ test('says where a preview upload got stuck when it hangs again', () => {
   const preview = result.steps.at(-1)!
   expect(preview.step).toBe('preview')
   expect(preview.detail).toContain('printed nothing for 2 seconds')
-  expect(preview.detail).toContain('Its last step was "Uploading files to remote theme [0%]"')
+  expect(preview.detail).toContain('Its last step was "Uploading files to remote theme [97%]"')
   expect(preview.detail).toContain('shopify-theme-push.log')
 }, 30_000)

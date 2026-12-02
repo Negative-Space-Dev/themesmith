@@ -91,7 +91,7 @@ export function runShopifyJson<T>(args: string[], options: { cwd: string; timeou
 // The same, without blocking, so it can run while other work happens.
 // `stallTimeout` stops it once it has printed nothing for that long (pass --verbose so it prints as it works),
 // and `log` keeps what it printed.
-export async function runShopifyJsonAsync<T>(args: string[], options: { cwd: string; timeout?: number; stallTimeout?: number; log?: string }): Promise<JsonOutcome<T>> {
+export async function runShopifyJsonAsync<T>(args: string[], options: { cwd: string; timeout?: number; stallTimeout?: number; log?: string; progress?: (line: string) => string }): Promise<JsonOutcome<T>> {
   const command = shopifyCommand()
   if (!command) return { kind: 'error', error: { type: 'abort', message: NOT_INSTALLED }, verifyUrl: null }
   const linked = checkablePath(args, options.cwd)

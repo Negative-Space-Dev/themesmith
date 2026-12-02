@@ -70,10 +70,19 @@ const links = (profile: Profile, theme: Theme, kind: Preview['kind']): Preview =
 // prints nothing for this long is stuck, and its log (.themesmith/jobs/shopify-theme-<command>.log) shows where.
 const STALL_SECONDS = Number(process.env.THEMESMITH_STALL_SECONDS ?? 120)
 
+// What a CLI event line reports, without its timestamp, so the same message printed again isn't progress.
+function eventMessage(line: string): string {
+  try {
+    return (JSON.parse(line) as { message?: string }).message ?? line
+  } catch {
+    return line
+  }
+}
+
 async function cli<T>(root: string, profile: Profile, ...args: string[]): Promise<{ ok: true; exitedOk: boolean; result: T } | Failure> {
   const log = join(root, '.themesmith', 'jobs', `shopify-theme-${args[0]}.log`)
   const run = () =>
-    runShopifyJsonAsync<T>(['theme', ...args, '--store', profile.store, '--no-input', '--no-color', '--verbose'], { cwd: root, timeout: 15 * 60_000, stallTimeout: STALL_SECONDS * 1000, log })
+    runShopifyJsonAsync<T>(['theme', ...args, '--store', profile.store, '--no-input', '--no-color', '--verbose'], { cwd: root, timeout: 15 * 60_000, stallTimeout: STALL_SECONDS * 1000, log, progress: eventMessage })
   let r = await run()
   // A stuck CLI has gone through right away when run again. Every theme command here is safe to repeat.
   if (r.kind === 'error' && r.error.type === 'stalled') {
