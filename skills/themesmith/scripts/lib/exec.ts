@@ -79,13 +79,21 @@ function openLog(path: string): { write: (text: string) => void; close: () => vo
     return null
   }
   let partial = ''
+  const shut = () => {
+    const open = fd
+    fd = null
+    try {
+      if (open !== null) closeSync(open)
+    } catch {
+      // A close can report a deferred write error; the log just ends there.
+    }
+  }
   const line = (l: string) => {
     if (fd === null) return
     try {
       writeSync(fd, `${l.length > LOG_LINE ? `${l.slice(0, LOG_LINE)}…` : l}\n`)
     } catch {
-      closeSync(fd)
-      fd = null
+      shut()
     }
   }
   return {
@@ -96,8 +104,7 @@ function openLog(path: string): { write: (text: string) => void; close: () => vo
     },
     close: () => {
       if (partial) line(partial)
-      if (fd !== null) closeSync(fd)
-      fd = null
+      shut()
     },
   }
 }
