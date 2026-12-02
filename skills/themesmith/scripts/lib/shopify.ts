@@ -89,7 +89,7 @@ export function runShopifyJson<T>(args: string[], options: { cwd: string; timeou
 }
 
 // The same, without blocking, so it can run while other work happens.
-// `stallTimeout` stops it once it has printed nothing for that long (pass --verbose so it prints as it works),
+// `stallTimeout` stops it once it has made no progress for that long (pass --verbose so it prints as it works),
 // and `log` keeps what it printed.
 export async function runShopifyJsonAsync<T>(args: string[], options: { cwd: string; timeout?: number; stallTimeout?: number; log?: string; progress?: (line: string) => string }): Promise<JsonOutcome<T>> {
   const command = shopifyCommand()
@@ -119,7 +119,7 @@ function stoppedError(stopped: 'stalled' | 'timeout', stderr: string, options: {
     })
     .at(-1)
   const seconds = (ms = 0) => Math.round(ms / 1000)
-  const why = stopped === 'stalled' ? `stopped responding: it printed nothing for ${seconds(options.stallTimeout)} seconds` : `ran past ${seconds(options.timeout)} seconds`
+  const why = stopped === 'stalled' ? `stopped responding: it made no progress for ${seconds(options.stallTimeout)} seconds` : `ran past ${seconds(options.timeout)} seconds`
   return {
     type: stopped,
     message: [`The Shopify CLI ${why}, so it was stopped.`, last && `Its last step was "${last}".`, options.log && `Its log is at ${options.log}.`].filter(Boolean).join(' '),

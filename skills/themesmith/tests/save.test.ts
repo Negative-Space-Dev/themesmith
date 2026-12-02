@@ -546,7 +546,7 @@ test('says where a preview upload got stuck when it keeps hanging', () => {
   expect(result.ok).toBe(false)
   const preview = result.steps.at(-1)!
   expect(preview.step).toBe('preview')
-  expect(preview.detail).toContain('printed nothing for 2 seconds')
+  expect(preview.detail).toContain('made no progress for 2 seconds')
   expect(preview.detail).toContain('Its last step was "Uploading files to remote theme [97%]"')
   expect(preview.detail).toContain('shopify-theme-push.log')
 }, 30_000)
