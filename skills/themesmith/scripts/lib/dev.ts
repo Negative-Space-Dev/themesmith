@@ -3,12 +3,14 @@
 // servers serve, so they must restart afterwards).
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { isRunning, shellArgs, startDetached, stopDetached } from './exec.ts'
+import { isRunning, processStart, shellArgs, startDetached, stopDetached } from './exec.ts'
 import type { Profile } from './profile.ts'
 import { SKILL_DIR, shellQuote } from './run.ts'
 import { readyCommands } from './submodules.ts'
 
-type DevProcess = { pid: number; cwd: string; run: string; log: string }
+// `started` tells the process apart from a later one given the same ID (see processStart); null where the system
+// can't say, and missing in state written before it was recorded.
+type DevProcess = { pid: number; started?: string | null; cwd: string; run: string; log: string }
 export type Preview = {
   preview: string
   // Links Shopify's `theme dev` prints: one anyone can open, and the theme editor.
@@ -27,13 +29,13 @@ function readState(root: string): DevState | null {
 }
 
 export function devRunning(root: string): boolean {
-  return readState(root)?.processes.some((p) => isRunning(p.pid)) ?? false
+  return readState(root)?.processes.some((p) => isRunning(p.pid, p.started)) ?? false
 }
 
 export function stopDev(root: string): number {
   const state = readState(root)
   if (!state) return 0
-  for (const p of state.processes) stopDetached(p.pid)
+  for (const p of state.processes) stopDetached(p.pid, p.started)
   rmSync(stateFile(root), { force: true })
   return state.processes.length
 }
@@ -54,7 +56,8 @@ export async function startDev(root: string, profile: Profile, timeoutMs = 180_0
     const run = command.run.replace(/\{(\w+)\}/g, (match, key) => vars[key] ?? match)
     const log = join(root, '.themesmith', 'dev', `${i}.log`)
     rmSync(log, { force: true })
-    return { pid: startDetached(shellArgs(run), { cwd: join(root, command.cwd), log }), cwd: command.cwd, run, log }
+    const pid = startDetached(shellArgs(run), { cwd: join(root, command.cwd), log })
+    return { pid, started: processStart(pid), cwd: command.cwd, run, log }
   })
   mkdirSync(join(root, '.themesmith'), { recursive: true })
   writeFileSync(stateFile(root), `${JSON.stringify({ processes }, null, 2)}\n`)

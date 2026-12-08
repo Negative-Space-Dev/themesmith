@@ -4,9 +4,11 @@ import { afterEach, beforeEach, expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { delimiter, dirname, join, resolve } from 'node:path'
 import { suggestProfile } from '../scripts/lib/detect.ts'
-import { addGitlink, bunCommand, installCommand, installFakeShopify, pathWith, removeDir } from './helpers.ts'
+import { exec, isRunning, processStart, sh, startDetached, stopDetached } from '../scripts/lib/exec.ts'
+import { defaultBranch } from '../scripts/lib/git.ts'
+import { addGitlink, bunCommand, installCommand, installFakeShopify, pathWith, removeDir, windows } from './helpers.ts'
 
 const SCRIPTS = resolve(import.meta.dir, '../scripts')
 let dir: string
@@ -115,6 +117,8 @@ test('start.ts makes a branch from the latest main and commits only the files se
   expect(git(repo, 'branch', '--show-current')).toBe('fall-sale-banner')
   expect(git(repo, 'log', '-1', '--format=%s')).toBe('Set up themesmith')
   expect(git(repo, 'show', '--name-only', '--format=', 'HEAD')).toBe('AGENTS.md')
+  // It doesn't track main, so no push setting can send its work there.
+  expect(git(repo, 'config', 'branch.fall-sale-banner.merge')).toBe('')
   expect(git(repo, 'status', '--porcelain')).toBe('')
   expect(existsSync(join(repo, '.themesmith/setup-files.json'))).toBe(false)
   // And `git stash pop` brings them back.
@@ -376,4 +380,98 @@ test('a GitHub remote behind an SSH host alias counts as GitHub', async () => {
   } finally {
     process.env.PATH = path
   }
+})
+
+test('start.ts does not count work already merged into main on GitHub as the branch\'s own', () => {
+  const remote = join(dir, 'remote.git')
+  git(dir, 'init', '-q', '--bare', '-b', 'main', remote)
+  git(repo, 'remote', 'add', 'origin', remote)
+  profile()
+  commit('init')
+  git(repo, 'push', '-q', '-u', 'origin', 'main')
+  git(repo, 'remote', 'set-head', 'origin', 'main')
+  git(repo, 'switch', '-qc', 'earlier-work')
+  write('sections/hero.liquid', '<h1>Earlier</h1>\n')
+  commit('Earlier work')
+  // The pull request was merged on GitHub; this folder's copy of main hasn't heard yet.
+  const stale = git(repo, 'rev-parse', 'origin/main')
+  git(repo, 'push', '-q', 'origin', 'HEAD:main')
+  git(repo, 'update-ref', 'refs/remotes/origin/main', stale)
+
+  const r = script('start.ts', 'new-work')
+  expect(r.json().ok).toBe(true)
+  expect(git(repo, 'branch', '--show-current')).toBe('new-work')
+})
+
+test('the default branch is GitHub\'s main over a local master left from before a rename', () => {
+  git(repo, 'switch', '-qc', 'master')
+  commit('init')
+  const remote = join(dir, 'remote.git')
+  git(dir, 'init', '-q', '--bare', '-b', 'main', remote)
+  git(repo, 'remote', 'add', 'origin', remote)
+  git(repo, 'push', '-q', 'origin', 'master:main')
+  expect(git(repo, 'for-each-ref', '--format=%(refname)', 'refs/remotes/origin/HEAD')).toBe('')
+  expect(defaultBranch(repo)).toBe('main')
+})
+
+test('a command past its time limit stops with everything it started, even what holds its output open', async () => {
+  const pidFile = join(dir, 'grandchild.pid')
+  const parent = join(dir, 'parent.ts')
+  writeFileSync(
+    parent,
+    `const child = Bun.spawn([process.execPath, '-e', 'setInterval(() => {}, 1000)'], { stdout: 'inherit', stderr: 'inherit' })
+require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(child.pid))
+console.log('started')
+setInterval(() => {}, 1000)
+`
+  )
+  const started = Date.now()
+  const r = await exec([process.execPath, parent], { timeout: 1_500 })
+  expect(r).toMatchObject({ ok: false, stopped: 'timeout' })
+  expect(r.stdout).toContain('started')
+  expect(Date.now() - started).toBeLessThan(15_000)
+  const grandchild = Number(readFileSync(pidFile, 'utf8'))
+  for (let i = 0; i < 50 && isRunning(grandchild); i++) await Bun.sleep(100)
+  expect(isRunning(grandchild)).toBe(false)
+})
+
+test('a command reads all its output when it finishes on time', async () => {
+  const r = await exec([process.execPath, '-e', "process.stdout.write('x'.repeat(200000)); process.stderr.write('done')"], { timeout: 30_000, stallTimeout: 30_000 })
+  expect(r.ok).toBe(true)
+  expect(r.stdout).toHaveLength(200000)
+  expect(r.stderr).toBe('done')
+})
+
+test('a command runs `bun` even when Bun is not on PATH yet', async () => {
+  const system = windows ? [join(process.env.SystemRoot ?? 'C:\\Windows', 'System32')] : ['/usr/bin', '/bin']
+  const r = await sh('bun --version', { env: { PATH: system.join(delimiter) } })
+  expect(r.ok).toBe(true)
+  expect(r.stdout.trim()).toBe(Bun.version)
+})
+
+test('stopping a background command leaves alone a process that was given its ID later', async () => {
+  const pid = startDetached([process.execPath, '-e', 'setInterval(() => {}, 1000)'], { cwd: dir, log: join(dir, 'bg.log') })
+  const started = processStart(pid)
+  try {
+    stopDetached(pid, 'another process')
+    await Bun.sleep(300)
+    expect(isRunning(pid)).toBe(true)
+  } finally {
+    stopDetached(pid, started)
+  }
+  for (let i = 0; i < 50 && isRunning(pid); i++) await Bun.sleep(100)
+  expect(isRunning(pid)).toBe(false)
+})
+
+test('scripts run outside a set-up theme say so in their output, without a stack trace', () => {
+  for (const name of ['save.ts', 'start.ts', 'theme.ts', 'preview.ts', 'dev.ts']) {
+    const r = script(name, ...(name === 'save.ts' ? ['--message', 'x'] : name === 'theme.ts' ? ['status'] : name === 'start.ts' ? ['work'] : []))
+    expect(r.code).toBe(1)
+    expect(r.json()).toMatchObject({ ok: false })
+    expect(r.stdout).toContain('No profile at .agents/themesmith.json')
+    expect(r.stderr).not.toContain('ProfileError')
+  }
+  const check = script('theme-check.ts', 'sections/hero.liquid')
+  expect(check.code).toBe(2)
+  expect(check.stderr.trim()).toStartWith('No profile at .agents/themesmith.json')
 })

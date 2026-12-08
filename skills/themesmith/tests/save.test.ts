@@ -223,18 +223,18 @@ test('falls back to a development theme when the push never reaches the connecte
 })
 
 test('checks what Git is about to save for dev mode, not only the folder', () => {
-  // A build that leaves the folder clean but has staged a dev-mode tag before it ran.
+  // A build that leaves the folder clean, while Git's clean filter turns what it stages into a dev-mode tag. The
+  // filter is in place before the file is staged, so the staged copy is the filter's whatever the file's timestamps.
   writeFileSync(join(repo, 'snippets/vite-tag.liquid'), DEV_TAG)
-  git(repo, 'add', 'snippets/vite-tag.liquid')
   setProfile(
     bunCommand(
       dir,
       'staged-dev-tag',
       `const { execSync } = require('child_process')
-require('fs').writeFileSync('snippets/vite-tag.liquid', 'x')
-execSync('git add snippets/vite-tag.liquid && git show :snippets/vite-tag.liquid')
 require('fs').writeFileSync('.git/info/attributes', 'snippets/vite-tag.liquid filter=devtag')
 execSync('git config filter.devtag.clean "printf http://127.0.0.1:5173"')
+require('fs').writeFileSync('snippets/vite-tag.liquid', 'x')
+execSync('git add snippets/vite-tag.liquid')
 `
     )
   )
@@ -344,8 +344,9 @@ test('start.ts --update brings main into the work branch as a merge, keeping mai
   expect(code).toBe(0)
   // No rebase: nothing new was on GitHub's copy of the branch.
   expect(result.steps.map((s) => s.step)).not.toContain('pull')
-  // What the merge brought in is listed, for the agent to check.
+  // What the merge brought in is listed, for the agent to check, but not formatted: it is main's as it is.
   expect((result as { committed?: string[] }).committed).toEqual(['sections/footer.liquid'])
+  expect(readFileSync(join(repo, 'format.log'), 'utf8')).toBe('sections/hero.liquid\n')
   // The pushed branch has a real merge commit, and main's commit is the same one, not a copy.
   expect(git(remote, 'rev-list', '--parents', '-n', '1', 'hero-text').split(' ')).toHaveLength(3)
   expect(git(remote, 'rev-list', 'hero-text').split('\n')).toContain(mainCommit)
@@ -519,6 +520,10 @@ test('an empty build folder that is not a submodule still stops the save', () =>
   expect(result.steps.at(-1)).toMatchObject({ step: 'build', ok: false })
 })
 
+// A stalled upload takes seconds to notice: longer than bun test's 5-second default, and no shorter than the
+// 60 seconds Windows CI gives every test.
+const STALL_TEST_TIMEOUT = 60_000
+
 test('stops a preview upload that hangs and runs it again', () => {
   writeFileSync(join(shop, 'stall'), 'once\n')
   writeFileSync(join(repo, 'sections/hero.liquid'), '<h1>New</h1>\n')
@@ -528,7 +533,7 @@ test('stops a preview upload that hangs and runs it again', () => {
   expect(Date.now() - started).toBeLessThan(30_000)
   expect(readFileSync(join(shop, 'calls.log'), 'utf8').match(/^theme push /gm)).toHaveLength(2)
   expect(readFileSync(join(repo, '.themesmith/jobs/shopify-theme-push.stalled.log'), 'utf8')).toContain('Uploading files to remote theme [97%]')
-}, 30_000)
+}, STALL_TEST_TIMEOUT)
 
 test('keeps running a preview upload again while it hangs a few times in a row', () => {
   writeFileSync(join(shop, 'stall'), '1\n2\n3\n')
@@ -536,7 +541,7 @@ test('keeps running a preview upload again while it hangs a few times in a row',
   const r = spawnSync('bun', [join(SKILL_DIR, 'scripts/save.ts'), '--message', 'Update hero text'], { cwd: repo, encoding: 'utf8', env: { ...env(), THEMESMITH_STALL_SECONDS: '2' } })
   expect(JSON.parse(r.stdout)).toMatchObject({ ok: true, preview: 'https://example.myshopify.com/?preview_theme_id=101' })
   expect(readFileSync(join(shop, 'calls.log'), 'utf8').match(/^theme push /gm)).toHaveLength(4)
-}, 30_000)
+}, STALL_TEST_TIMEOUT)
 
 test('says where a preview upload got stuck when it keeps hanging', () => {
   writeFileSync(join(shop, 'stall'), '1\n2\n3\n4\n')
@@ -549,4 +554,82 @@ test('says where a preview upload got stuck when it keeps hanging', () => {
   expect(preview.detail).toContain('made no progress for 2 seconds')
   expect(preview.detail).toContain('Its last step was "Uploading files to remote theme [97%]"')
   expect(preview.detail).toContain('shopify-theme-push.log')
-}, 30_000)
+}, STALL_TEST_TIMEOUT)
+
+test('pushes to the work branch on GitHub even when it tracks main and Git pushes to the upstream', () => {
+  // How start.ts used to make branches: tracking origin/main, which `push.default=upstream` pushes to.
+  git(repo, 'branch', '--set-upstream-to=origin/main')
+  git(repo, 'config', 'push.default', 'upstream')
+  writeFileSync(join(repo, 'sections/hero.liquid'), '<h1>New</h1>\n')
+  const { code } = save('--message', 'Update hero text')
+  expect(code).toBe(0)
+  expect(git(remote, 'log', '-1', '--format=%s', 'main')).toBe('init')
+  expect(git(remote, 'log', '-1', '--format=%s', 'hero-text')).toBe('Update hero text')
+  // And the branch tracks its own copy on GitHub from then on.
+  expect(git(repo, 'rev-parse', '--abbrev-ref', '@{upstream}')).toBe('origin/hero-text')
+})
+
+test('a save stopped by leftover conflict markers keeps the merge, so the next save still commits it as one', () => {
+  writeFileSync(join(repo, 'sections/hero.liquid'), '<h1>New</h1>\n')
+  save('--message', 'Update hero text')
+  advanceMain('sections/hero.liquid', '<h1>From main</h1>\n')
+  expect(start('--update').conflicts).toEqual(['sections/hero.liquid'])
+
+  const stopped = save('--message', 'Bring in the latest main')
+  expect(stopped.result.steps.at(-1)).toMatchObject({ step: 'conflicts', ok: false })
+  expect(existsSync(join(repo, '.git/MERGE_HEAD'))).toBe(true)
+
+  writeFileSync(join(repo, 'sections/hero.liquid'), '<h1>New, from main</h1>\n')
+  expect(save('--message', 'Bring in the latest main').code).toBe(0)
+  expect(git(remote, 'rev-list', '--parents', '-n', '1', 'hero-text').split(' ')).toHaveLength(3)
+})
+
+test('a connected theme still holding the old JSON is not taken for one that has a save adding settings', () => {
+  mkdirSync(join(repo, 'templates'))
+  writeFileSync(join(repo, 'templates/index.json'), '{"a": 1}\n')
+  git(repo, 'add', '-A')
+  git(repo, 'commit', '-qm', 'Index template')
+  git(repo, 'push', '-q', '-u', 'origin', 'hero-text')
+  // Shopify copied that earlier push into the connected theme, but not the one this save makes.
+  mkdirSync(join(shop, 'themes/200/templates'), { recursive: true })
+  writeFileSync(join(shop, 'themes/200/templates/index.json'), '{"a": 1}\n')
+  writeFileSync(join(shop, 'themes.json'), JSON.stringify([{ id: 100, name: 'Live', role: 'live' }, { id: 200, name: 'remote/hero-text', role: 'unpublished' }]))
+
+  writeFileSync(join(repo, 'templates/index.json'), '{"a": 1, "b": 2}\n')
+  const r = spawnSync('bun', [join(SKILL_DIR, 'scripts/save.ts'), '--message', 'Add a setting'], { cwd: repo, encoding: 'utf8', env: { ...env(), THEMESMITH_SYNC_SECONDS: '1' } })
+  const result = JSON.parse(r.stdout) as { ok: boolean; previewTheme?: object; connectTip?: string }
+  expect(result).toMatchObject({ ok: true, previewTheme: { kind: 'development', name: 'hero-text' } })
+  // The branch is connected already, so there is no tip to connect it.
+  expect(result.connectTip).toBeUndefined()
+})
+
+test('a submodule holding files its build wrote leaves nothing to commit, and the save goes on', () => {
+  const cart = join(dir, 'cart-source')
+  mkdirSync(cart)
+  git(cart, 'init', '-q', '-b', 'main')
+  git(cart, 'config', 'user.email', 'test@example.com')
+  git(cart, 'config', 'user.name', 'Test')
+  writeFileSync(join(cart, 'package.json'), '{}\n')
+  git(cart, 'add', '-A')
+  git(cart, 'commit', '-qm', 'cart')
+  git(repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', cart.replaceAll('\\', '/'), 'cart')
+  git(repo, 'commit', '-qm', 'Add cart')
+  writeFileSync(join(repo, 'cart/dist.js'), 'built\n')
+  expect(git(repo, 'status', '--porcelain')).not.toBe('')
+
+  const { code, result } = save('--message', 'Nothing really', '--no-push')
+  expect(code).toBe(0)
+  expect(result.steps.find((s) => s.step === 'commit')!.detail).toBe('nothing new to commit')
+})
+
+test('formats a long list of files in several commands, each short enough for a Windows command line', () => {
+  const files = Array.from({ length: 120 }, (_, i) => `sections/a-section-with-a-rather-long-descriptive-name-${i}.liquid`)
+  for (const f of files) writeFileSync(join(repo, f), '<p>x</p>\n')
+  const { result } = save('--message', 'Many sections', '--no-push')
+  expect(result.ok).toBe(true)
+  const formats = result.steps.filter((s) => s.step === 'format').map((s) => s.detail!)
+  expect(formats.length).toBeGreaterThan(1)
+  for (const cmd of formats) expect(cmd.length).toBeLessThanOrEqual(4000)
+  const formatted = readFileSync(join(repo, 'format.log'), 'utf8').split('\n').filter(Boolean).flatMap((line) => line.split(' '))
+  expect(formatted.sort()).toEqual([...files].sort())
+})

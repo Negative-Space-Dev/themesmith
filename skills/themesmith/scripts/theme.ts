@@ -9,10 +9,9 @@
 //   bun theme.ts status                                   what changed here, on the draft, and on the live theme
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
-import { findRoot, loadProfile } from './lib/profile.ts'
 import { stopDev } from './lib/dev.ts'
-import { describeError, runShopifyJsonAsync } from './lib/shopify.ts'
-import { arg, Run } from './lib/run.ts'
+import { describeError, runShopifyThemeCli } from './lib/shopify.ts'
+import { arg, locateOrFail, Run } from './lib/run.ts'
 import { differing, readIgnores, snapshot, THEME_DIRS, threeWay, type Agreement, type Snapshot } from './lib/snapshot.ts'
 
 // Shopify CLI 5 gives theme IDs as decimal strings.
@@ -28,18 +27,18 @@ type State = { store: string; live: SyncPoint; draft: SyncPoint | null }
 type Remote = 'draft' | 'live'
 
 const STATE_DIR = '.themesmith'
-const root = findRoot()
+const { root, profile } = locateOrFail()
 const run: Run = new Run(root)
-const profile = loadProfile(root)
 const ignores = readIgnores(root)
 const statePath = join(root, STATE_DIR, 'state.json')
 const conflictsDir = join(root, STATE_DIR, 'conflicts')
 const mirrorsDir = join(root, STATE_DIR, 'mirror')
 
 // Runs `shopify theme <args> --json` and returns its result, which may come with a nonzero exit (a partial push).
-// Stops at an error, handing on the page where the person confirms their identity when Shopify asks for that.
+// A command that gets stuck runs again (see runShopifyThemeCli). Stops at an error, handing on the page where the
+// person confirms their identity when Shopify asks for that.
 async function shopify<T>(step: string, ...args: string[]): Promise<{ exitedOk: boolean; result: T }> {
-  const r = await runShopifyJsonAsync<T>(['theme', ...args, '--store', profile.store, '--no-input', '--no-color'], { cwd: root })
+  const r = await runShopifyThemeCli<T>(root, profile.store, args)
   if (r.kind === 'result') return r
   if (r.verifyUrl) {
     run.fail(
@@ -117,13 +116,15 @@ function copyIn(from: string, files: string[]) {
 
 async function start() {
   const existing = existsSync(statePath) ? loadState() : null
+  const replace = process.argv.includes('--replace-local')
+  const keep = process.argv.includes('--keep-local')
+  // Work started before was pushed or not; either way this folder isn't a new starting point.
+  if (keep && existing) run.fail('arguments', '--keep-local only works on the first start in this folder. Push the changes here first, or start over with --replace-local.')
   const live = liveTheme(await themes())
   const pulled = await download(live)
   const here = local()
   // Without a previous sync, only files present here can hold work worth keeping.
   const unsaved = existing ? differing(localBase(existing), here) : differing(pulled.files, here).filter((f) => f in here)
-  const replace = process.argv.includes('--replace-local')
-  const keep = process.argv.includes('--keep-local')
   if (unsaved.length > 0 && !replace && !keep) {
     run.fail(
       'start',
@@ -190,7 +191,7 @@ async function push() {
   saveState({ ...state, draft: { id: draft.id, name: draft.name, local: local(), remote: stored.files } })
   run.ok('push', `"${draft.name}" (${draft.id})`)
   run.finish({
-    preview: pushed.theme.previewUrl ?? `https://${profile.store}?preview_theme_id=${draft.id}`,
+    preview: pushed.theme.previewUrl ?? `https://${profile.store}/?preview_theme_id=${draft.id}`,
     editor: pushed.theme.editorUrl ?? `https://${profile.store}/admin/themes/${draft.id}/editor`,
   })
 }
@@ -274,16 +275,13 @@ async function status() {
   const live = liveTheme(list)
   const here = local()
   const report: Record<string, unknown> = { localChanges: differing(localBase(state), here), conflicts: unresolvedConflicts() }
+  const draft = state.draft ? list.find((t) => t.id === state.draft!.id) : undefined
+  const [pulled, pulledLive] = await Promise.all([draft && draft.role !== 'live' ? download(draft) : null, download(live)])
   if (state.draft) {
-    const draft = list.find((t) => t.id === state.draft!.id)
     if (!draft) report.draft = { name: state.draft.name, missing: true }
-    else if (draft.role === 'live') report.draft = { name: draft.name, published: true }
-    else {
-      const pulled = await download(draft)
-      report.draft = { name: draft.name, id: draft.id, changedOnShopify: differing(state.draft.remote, pulled.files), preview: `https://${profile.store}?preview_theme_id=${draft.id}` }
-    }
+    else if (!pulled) report.draft = { name: draft.name, published: true }
+    else report.draft = { name: draft.name, id: draft.id, changedOnShopify: differing(state.draft.remote, pulled.files), preview: `https://${profile.store}/?preview_theme_id=${draft.id}` }
   }
-  const pulledLive = await download(live)
   report.live = { name: live.name, sameThemeAsStart: live.id === state.live.id, changedOnShopify: differing(state.live.remote, pulledLive.files) }
   run.ok('status')
   run.finish(report)
