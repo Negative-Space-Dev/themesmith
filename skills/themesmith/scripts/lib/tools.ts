@@ -12,7 +12,8 @@ export const platform: Platform = process.platform === 'darwin' ? 'mac' : proces
 // One package manager installs one thing at a time (brew, winget and apt each hold a lock), so installs in the
 // same queue run in order and the queues run side by side.
 type Queue = 'bun' | 'bun-skill' | 'brew' | 'winget' | 'apt'
-type Install = { queue: Queue; command: string; admin?: boolean } | { manual: string }
+// `fallback`: how the person installs it themselves, when the package manager's version is still too old.
+type Install = { queue: Queue; command: string; admin?: boolean; fallback?: string } | { manual: string }
 
 export type ToolName = 'bun' | 'git' | 'gh' | 'npm' | 'shopify' | 'theme-check'
 type ToolSpec = {
@@ -44,18 +45,24 @@ async function commandVersion(cmd: string[]): Promise<string | null> {
 
 const has = (program: string) => Bun.which(program) !== null
 
+// This Bun, by path: a Bun installed this session isn't on the PATH until a new terminal opens.
+const BUN = `"${process.execPath}"`
+const withBun = (command: string) => command.replace(/^bun /, `${BUN} `)
+
 // Installs through the computer's package manager, which on Linux needs an administrator password unless sudo
 // is set up to skip it.
 async function systemInstall(packages: { brew?: string; winget?: string; apt?: string }, manual: string): Promise<Install> {
-  if (platform === 'mac') return packages.brew && has('brew') ? { queue: 'brew', command: `brew install ${packages.brew}` } : { manual }
+  if (platform === 'mac') return packages.brew && has('brew') ? { queue: 'brew', command: `brew install ${packages.brew}`, fallback: manual } : { manual }
   if (platform === 'windows') {
     return packages.winget && has('winget')
-      ? { queue: 'winget', command: `winget install --id ${packages.winget} -e --silent --accept-package-agreements --accept-source-agreements` }
+      ? { queue: 'winget', command: `winget install --id ${packages.winget} -e --silent --accept-package-agreements --accept-source-agreements`, fallback: manual }
       : { manual }
   }
   if (!packages.apt || !has('apt-get')) return { manual }
   const passwordless = (await exec(['sudo', '-n', 'true'], { timeout: 5_000 })).ok
-  return { queue: 'apt', command: `sudo ${passwordless ? '-n ' : ''}apt-get install -y ${packages.apt}`, admin: !passwordless }
+  // A fresh system's package lists are empty or stale, so apt finds nothing or an old version without an update.
+  const sudo = `sudo ${passwordless ? '-n ' : ''}`
+  return { queue: 'apt', command: `${sudo}apt-get update -qq && ${sudo}apt-get install -y ${packages.apt}`, admin: !passwordless, fallback: manual }
 }
 
 export const TOOLS: ToolSpec[] = [
@@ -64,8 +71,9 @@ export const TOOLS: ToolSpec[] = [
     label: 'Bun',
     why: 'runs the themesmith scripts',
     min: '1.4.0',
-    version: async () => Bun.version,
-    install: async () => ({ queue: 'bun', command: 'bun upgrade' }),
+    // The installed Bun, not this running one, so a check after `bun upgrade` sees the new version.
+    version: () => commandVersion([process.execPath, '--version']),
+    install: async () => ({ queue: 'bun', command: `${BUN} upgrade` }),
   },
   {
     name: 'git',
@@ -100,7 +108,7 @@ export const TOOLS: ToolSpec[] = [
       const command = shopifyCommand()
       return command ? commandVersion([...command, 'version']) : null
     },
-    install: async () => ({ queue: 'bun', command: SHOPIFY_INSTALL }),
+    install: async () => ({ queue: 'bun', command: withBun(SHOPIFY_INSTALL) }),
   },
   {
     name: 'theme-check',
@@ -112,7 +120,7 @@ export const TOOLS: ToolSpec[] = [
       const path = join(SKILL_DIR, 'node_modules', THEME_CHECK_PACKAGE, 'package.json')
       return existsSync(path) ? (JSON.parse(readFileSync(path, 'utf8')) as { version: string }).version : null
     },
-    install: async () => ({ queue: 'bun-skill', command: `bun install --cwd "${SKILL_DIR}" --frozen-lockfile` }),
+    install: async () => ({ queue: 'bun-skill', command: `${BUN} install --cwd "${SKILL_DIR}" --frozen-lockfile` }),
   },
 ]
 
@@ -159,10 +167,16 @@ export async function installTools(names: ToolName[]): Promise<InstallOutcome[]>
   await Promise.all(
     [...queues.values()].map(async (queue) => {
       for (const { spec, install } of queue) {
-        const r = await sh((install as { command: string }).command, { timeout: 15 * 60_000 })
+        const { command, fallback } = install as { command: string; fallback?: string }
+        const r = await sh(command, { timeout: 15 * 60_000 })
         const version = await spec.version()
         const ok = r.ok && version !== null && (!spec.min || (spec.exact ? version === spec.min : atLeast(version, spec.min)))
-        outcomes.push({ name: spec.name, label: spec.label, ok, version, ...(ok ? {} : { detail: r.out.split('\n').slice(-8).join('\n') }) })
+        // Installed, but the package manager only has an older version (Ubuntu 22.04's apt has gh 2.4.0).
+        const tooOld = r.ok && version !== null && !ok
+        const failure = tooOld
+          ? { detail: `${spec.label} ${version} was installed, but themesmith needs ${spec.exact ? '' : 'at least '}${spec.min}.`, ...(fallback ? { manual: fallback } : {}) }
+          : { detail: r.out.split('\n').slice(-8).join('\n') }
+        outcomes.push({ name: spec.name, label: spec.label, ok, version, ...(ok ? {} : failure) })
       }
     })
   )

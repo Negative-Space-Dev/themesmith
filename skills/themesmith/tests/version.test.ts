@@ -4,7 +4,7 @@ import { afterEach, beforeEach, expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { removeDir } from './helpers.ts'
 
 const REPO = resolve(import.meta.dir, '../../..')
@@ -100,3 +100,27 @@ test('refuses to update over changes someone made to themesmith on this computer
   expect(r.message).toContain('Someone changed themesmith on this computer')
   expect(readFileSync(join(install, 'skills/themesmith/SKILL.md'), 'utf8')).toBe('edited here\n')
 })
+
+test('after a check that can\'t reach GitHub, keeps what it knew and waits a while before trying again', () => {
+  release(NEXT, 'Add the version check')
+  const cache = join(home, '.cache/themesmith/update.json')
+  const readCache = () => JSON.parse(readFileSync(cache, 'utf8'))
+  const writeCache = (c: object) => {
+    mkdirSync(dirname(cache), { recursive: true })
+    writeFileSync(cache, JSON.stringify(c))
+  }
+  // An old check found NEXT and the person turned it down. Offline, that stays.
+  writeCache({ checkedAt: 0, latest: NEXT, changes: [], skipped: NEXT })
+  git(install, 'remote', 'set-url', 'origin', join(dir, 'gone.git'))
+  expect(doctor().update).toBeUndefined()
+  expect(readCache()).toMatchObject({ latest: NEXT, skipped: NEXT, failedAt: expect.any(Number) })
+
+  // GitHub is back, but the failed try was moments ago: no new check yet.
+  git(install, 'remote', 'set-url', 'origin', upstream)
+  writeCache({ checkedAt: 0, latest: null, changes: [], failedAt: Date.now() })
+  expect(doctor().update).toBeUndefined()
+  // A while later, it checks again.
+  writeCache({ checkedAt: 0, latest: null, changes: [], failedAt: Date.now() - 16 * 60_000 })
+  expect(doctor().update).toEqual({ current: CURRENT, latest: NEXT, changes: ['Add the version check'] })
+  expect(readCache().failedAt).toBeUndefined()
+}, 60_000)

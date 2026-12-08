@@ -3,9 +3,10 @@
 // Without `--apply` it only reports. With `--apply` it installs Prettier + the Liquid plugin where the repo's
 // package.json already lives (or at the top level if there is none), writes missing configs, and fills
 // in .shopifyignore and the AGENTS.md rules block. Prints JSON, including the profile `format` and `checks` entries to use.
+// When it can't, it prints {"ok":false,"message":...} and exits with 1.
 import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join, relative, resolve } from 'node:path'
+import { isAbsolute, join, relative, resolve } from 'node:path'
 import { pathGlob, PAGE_BUILDERS } from './lib/builders.ts'
 import { missingInstructions, writeInstructions } from './lib/instructions.ts'
 import { loadProfile, PROFILE_PATH } from './lib/profile.ts'
@@ -13,7 +14,10 @@ import { migrateLegacyNames } from './lib/migrate.ts'
 import { runShopify } from './lib/shopify.ts'
 
 type PackageManager = 'bun' | 'npm' | 'pnpm' | 'yarn'
+// How the profile's format command runs a package's program: written for any computer, so Bun by name.
 const EXEC: Record<PackageManager, string> = { bun: 'bun x', npm: 'npx', pnpm: 'pnpm exec', yarn: 'yarn' }
+// The package manager this script runs: this Bun by path, since a Bun installed this session isn't on the PATH yet.
+const PROGRAM: Record<PackageManager, string> = { bun: process.execPath, npm: 'npm', pnpm: 'pnpm', yarn: 'yarn' }
 
 type Tooling = {
   packageDir: string
@@ -79,13 +83,13 @@ const SETUP_DIRS = ['.agents', '.claude', '.themesmith']
 const root = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).stdout.trim() || process.cwd()
 migrateLegacyNames(root)
 const apply = process.argv.includes('--apply')
-const formatDirArg = (() => {
+function formatDirArg(): string | null {
   const i = process.argv.indexOf('--format-dir')
   if (i === -1) return null
   const value = process.argv[i + 1]
   if (!value || value.startsWith('--')) throw new Error('--format-dir needs a folder.')
   return value
-})()
+}
 
 // A Git submodule (a folder with its own .git) is another repository's code, and a Shopify app has its own
 // tooling, so neither they nor any folder inside them is the theme's.
@@ -120,11 +124,12 @@ function declaredDeps(dir: string): Set<string> {
 // nothing says which, the first is used for now and all are listed, for the agent to ask.
 function choosePackageDir(): { dir: string; options: string[] } {
   const dirs = packageJsonDirs(root, 2)
-  if (formatDirArg !== null) {
-    const chosen = resolve(root, formatDirArg)
+  const formatDir = formatDirArg()
+  if (formatDir !== null) {
+    const chosen = resolve(root, formatDir)
     if (!dirs.includes(chosen)) {
       const names = dirs.map((d) => relative(root, d) || '.').join(', ')
-      throw new Error(`--format-dir ${formatDirArg} isn't a folder with a package.json${names ? `; these are: ${names}` : ''}.`)
+      throw new Error(`--format-dir ${formatDir} isn't a folder with a package.json${names ? `; these are: ${names}` : ''}.`)
     }
     return { dir: chosen, options: [] }
   }
@@ -174,7 +179,8 @@ const LIQUID_PLUGIN = '@shopify/prettier-plugin-liquid'
 
 function formatsLiquid(packageDir: string, manager: PackageManager, config: string | null): boolean | null {
   const configArg = config ? ` --config "${relative(packageDir, config)}"` : ''
-  const r = spawnSync(`${EXEC[manager]} prettier${configArg} --file-info sections/themesmith-probe.liquid`, { cwd: packageDir, encoding: 'utf8', shell: true, timeout: 30_000 })
+  const exec = manager === 'bun' ? `"${process.execPath}" x` : EXEC[manager]
+  const r = spawnSync(`${exec} prettier${configArg} --file-info sections/themesmith-probe.liquid`, { cwd: packageDir, encoding: 'utf8', shell: true, timeout: 30_000 })
   try {
     return (JSON.parse(r.stdout) as { inferredParser: string | null }).inferredParser === 'liquid-html'
   } catch {
@@ -299,17 +305,21 @@ function detect(): Tooling {
   }
 }
 
-function run(cmd: string, args: string[], cwd: string) {
-  const r = spawnSync(cmd, args, { cwd, encoding: 'utf8', shell: process.platform === 'win32' })
-  if (r.status !== 0) throw new Error(`${cmd} ${args.join(' ')} failed in ${cwd}:\n${r.stdout}${r.stderr}`)
+const NOT_INSTALLED: Record<Exclude<PackageManager, 'bun'>, string> = {
+  npm: "npm isn't installed on this computer. Install Node.js (npm comes with it) and run setup again.",
+  pnpm: "pnpm isn't installed on this computer. Install pnpm (or run `corepack enable`) and run setup again.",
+  yarn: "yarn isn't installed on this computer. Install Yarn (or run `corepack enable`) and run setup again.",
 }
 
-const ADD_DEV: Record<PackageManager, [string, string[]]> = {
-  bun: ['bun', ['add', '-d']],
-  npm: ['npm', ['install', '-D']],
-  pnpm: ['pnpm', ['add', '-D']],
-  yarn: ['yarn', ['add', '-D']],
+function run(manager: PackageManager, args: string[], cwd: string) {
+  const cmd = PROGRAM[manager]
+  if (manager !== 'bun' && !Bun.which(cmd)) throw new Error(NOT_INSTALLED[manager])
+  // npm, pnpm and yarn are .cmd files on Windows, which only a shell runs.
+  const r = spawnSync(cmd, args, { cwd, encoding: 'utf8', shell: process.platform === 'win32' && !isAbsolute(cmd) })
+  if (r.status !== 0) throw new Error(`${manager} ${args.join(' ')} failed in ${cwd}:\n${r.stdout ?? ''}${r.stderr ?? ''}${r.error?.message ?? ''}`)
 }
+
+const ADD_DEV: Record<PackageManager, string[]> = { bun: ['add', '-d'], npm: ['install', '-D'], pnpm: ['add', '-D'], yarn: ['add', '-D'] }
 
 function applyFixes(t: Tooling): string[] {
   const done: string[] = []
@@ -318,8 +328,7 @@ function applyFixes(t: Tooling): string[] {
     done.push(`created ${relative(root, join(t.packageDir, 'package.json'))}`)
   }
   if (t.missingPackages.length > 0) {
-    const [cmd, args] = ADD_DEV[t.packageManager]
-    run(cmd, [...args, ...t.missingPackages], t.packageDir)
+    run(t.packageManager, [...ADD_DEV[t.packageManager], ...t.missingPackages], t.packageDir)
     done.push(`installed ${t.missingPackages.join(', ')} with ${t.packageManager}`)
   } else if (!t.installed) {
     run(t.packageManager, ['install'], t.packageDir)
@@ -356,38 +365,46 @@ function applyFixes(t: Tooling): string[] {
   return done
 }
 
-const tooling = detect()
-if (apply && tooling.packageDirOptions.length > 0) {
-  throw new Error(`Prettier is set up in ${tooling.packageDirOptions.join(', ')}. Pass --format-dir with the folder that formats the theme.`)
+// A path in the profile's format command, which runs on any computer: forward slashes, and quoted when it has spaces.
+const commandPath = (path: string) => {
+  const p = path.replace(/\\/g, '/')
+  return /\s/.test(p) ? `"${p}"` : p
 }
-const applied = apply ? applyFixes(tooling) : []
-const after = apply ? detect() : tooling
-const cwd = relative(root, after.packageDir) || '.'
-const configArg = after.prettierConfig ? ` --config ${relative(after.packageDir, after.prettierConfig)}` : ''
-const pluginArg = after.liquidReady === false ? ` --plugin ${LIQUID_PLUGIN}` : ''
 
-console.log(
-  JSON.stringify(
-    {
-      packageDir: cwd,
-      packageDirOptions: after.packageDirOptions,
-      packageManager: after.packageManager,
-      missingPackages: after.missingPackages,
-      installed: after.installed,
-      prettierConfig: after.prettierConfig ? relative(root, after.prettierConfig) : null,
-      liquidReady: after.liquidReady,
-      themeCheckConfig: after.themeCheckConfig,
-      missingThemeCheckIgnores: after.missingThemeCheckIgnores,
-      missingIgnores: after.missingIgnores,
-      stateGitignored: after.stateGitignored,
-      missingInstructions: after.missingInstructions,
-      applied,
-      profile: {
-        format: [{ cwd, run: `${EXEC[after.packageManager]} prettier${configArg}${pluginArg} --write {files}` }],
-        checks: [{ cwd: '.', run: 'bun {skill}/scripts/theme-check.ts {files}' }],
-      },
+function report() {
+  const tooling = detect()
+  if (apply && tooling.packageDirOptions.length > 0) {
+    throw new Error(`Prettier is set up in ${tooling.packageDirOptions.join(', ')}. Pass --format-dir with the folder that formats the theme.`)
+  }
+  const applied = apply ? applyFixes(tooling) : []
+  const after = apply ? detect() : tooling
+  const cwd = relative(root, after.packageDir).replace(/\\/g, '/') || '.'
+  const configArg = after.prettierConfig ? ` --config ${commandPath(relative(after.packageDir, after.prettierConfig))}` : ''
+  const pluginArg = after.liquidReady === false ? ` --plugin ${LIQUID_PLUGIN}` : ''
+  return {
+    packageDir: cwd,
+    packageDirOptions: after.packageDirOptions,
+    packageManager: after.packageManager,
+    missingPackages: after.missingPackages,
+    installed: after.installed,
+    prettierConfig: after.prettierConfig ? relative(root, after.prettierConfig) : null,
+    liquidReady: after.liquidReady,
+    themeCheckConfig: after.themeCheckConfig,
+    missingThemeCheckIgnores: after.missingThemeCheckIgnores,
+    missingIgnores: after.missingIgnores,
+    stateGitignored: after.stateGitignored,
+    missingInstructions: after.missingInstructions,
+    applied,
+    profile: {
+      format: [{ cwd, run: `${EXEC[after.packageManager]} prettier${configArg}${pluginArg} --write {files}` }],
+      checks: [{ cwd: '.', run: 'bun {skill}/scripts/theme-check.ts {files}' }],
     },
-    null,
-    2
-  )
-)
+  }
+}
+
+try {
+  console.log(JSON.stringify(report(), null, 2))
+} catch (error) {
+  console.log(JSON.stringify({ ok: false, message: (error as Error).message }, null, 2))
+  process.exitCode = 1
+}

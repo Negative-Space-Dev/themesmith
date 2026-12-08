@@ -15,9 +15,10 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { suggestProfile, type SuggestedProfile } from './lib/detect.ts'
-import { exec, isRunning, startDetached } from './lib/exec.ts'
+import { exec, startDetached } from './lib/exec.ts'
 import { onGitHub, repoNameOf } from './lib/git.ts'
-import { findRoot, globMatch, loadProfile, parseProfile, PROFILE_PATH, ProfileError, type Profile } from './lib/profile.ts'
+import { isJobAlive, processStamp, readJsonSafe, writeJsonAtomic } from './lib/job.ts'
+import { findRoot, globMatch, loadProfile, normalizeStore, parseProfile, PROFILE_PATH, ProfileError, type Profile } from './lib/profile.ts'
 import { arg } from './lib/run.ts'
 import { describeError, runShopifyJsonAsync } from './lib/shopify.ts'
 import { checkTools, installChart, installTools, platform, toolChart, type ToolName, type ToolStatus } from './lib/tools.ts'
@@ -38,15 +39,10 @@ const root = await (async () => {
 const jobs = join(root, '.themesmith', 'jobs')
 const themeCheckJob = join(jobs, 'theme-check.json')
 
-type ThemeCheckJob = { done: boolean; pid?: number; summary?: string; errors?: unknown[] }
-// The background full Theme Check's record. Unreadable (its process was killed while writing) counts as none.
-function readThemeCheckJob(): ThemeCheckJob | null {
-  try {
-    return JSON.parse(readFileSync(themeCheckJob, 'utf8')) as ThemeCheckJob
-  } catch {
-    return null
-  }
-}
+// The background full Theme Check's record. `stamp` is missing when theme-check.ts --record wrote it.
+type ThemeCheckJob = { done: boolean; pid?: number; stamp?: string | null; summary?: string; errors?: unknown[] }
+// null: none. undefined: unreadable right now (being written, or its process was killed while writing).
+const readThemeCheckJob = () => readJsonSafe<ThemeCheckJob>(themeCheckJob)
 
 // Where the theme's files are, when not at the top of this folder: `shopify.theme.toml`'s path, or a folder one or
 // two levels down holding layout/theme.liquid. Themesmith's scripts work on themes whose files are at the top.
@@ -136,8 +132,14 @@ type Tooling = {
 // `formatDir`: the folder whose Prettier formats the theme, when the person picked one (`--format-dir`).
 async function setupTools(apply = false, formatDir: string | null = null): Promise<Tooling> {
   const args = [...(apply ? ['--apply'] : []), ...(formatDir ? ['--format-dir', formatDir] : [])]
-  const r = await exec(['bun', join(SCRIPTS, 'setup-tools.ts'), ...args], { cwd: root, timeout: 15 * 60_000 })
-  if (!r.ok) throw new Error(r.out.split('\n').slice(-8).join('\n'))
+  const r = await exec([process.execPath, join(SCRIPTS, 'setup-tools.ts'), ...args], { cwd: root, timeout: 15 * 60_000 })
+  if (!r.ok) {
+    let message: string | undefined
+    try {
+      message = (JSON.parse(r.stdout) as { message?: string }).message
+    } catch {}
+    throw new Error(message ?? r.out.split('\n').slice(-8).join('\n'))
+  }
   return JSON.parse(r.stdout) as Tooling
 }
 
@@ -176,7 +178,7 @@ async function accountItems(profile: Profile | null, github: boolean): Promise<{
     github ? exec(['git', 'config', 'user.name'], { cwd: root }) : null,
     github ? exec(['git', 'config', 'user.email'], { cwd: root }) : null,
     github ? exec(['git', 'remote', 'get-url', 'origin'], { cwd: root }) : null,
-    github && !skippedTools().includes('gh') ? exec(['gh', 'auth', 'status'], { timeout: 30_000 }) : null,
+    github && !skippedTools().includes('gh') ? exec(['gh', 'auth', 'status', '--hostname', 'github.com'], { timeout: 30_000 }) : null,
     profile ? runShopifyJsonAsync(['theme', 'list', '--store', profile.store, '--no-input'], { cwd: root, timeout: 60_000 }) : null,
   ])
   const items: Item[] = []
@@ -328,7 +330,8 @@ async function fix() {
   let profile = before.profile
   if (!profile) {
     const s = before.suggested!
-    const store = arg('--store') ?? s.store
+    const given = arg('--store')
+    const store = given ? normalizeStore(given) : s.store
     if (!store) return { ok: false, message: 'Pass --store with the store\'s .myshopify.com address.' }
     const mode = (arg('--mode') ?? s.mode) as Profile['mode']
     profile = parseProfile({
@@ -361,8 +364,9 @@ async function fix() {
       ...(arg('--git-name') ? [exec(['git', 'config', '--global', 'user.name', arg('--git-name')!])] : []),
       ...(arg('--git-email') ? [exec(['git', 'config', '--global', 'user.email', arg('--git-email')!])] : []),
     ]
-    // Creating the Theme Check config runs the Shopify CLI, so it waits for the CLI's install.
-    if (!tooling0.themeCheckConfig && toInstall.includes('shopify')) await installs
+    // Creating the Theme Check config runs the Shopify CLI, and installing Prettier may run npm, so each waits for
+    // its install.
+    if ((!tooling0.themeCheckConfig && toInstall.includes('shopify')) || toInstall.includes('npm')) await installs
     const [tooling] = await Promise.all([setupTools(true, formatDir), ...gitConfig])
     return tooling
   })()
@@ -387,15 +391,14 @@ async function fix() {
   const shopifyReady = before.tools.find((t) => t.name === 'shopify')?.state === 'ok' || installed.find((i) => i.name === 'shopify')?.ok
   const background: string[] = []
   const job = readThemeCheckJob()
-  // Once per theme, and again when an earlier run stopped before finishing.
-  if (shopifyReady && (!job || (!job.done && !(job.pid && isRunning(job.pid))))) {
-    mkdirSync(jobs, { recursive: true })
-    const pid = startDetached(['bun', join(SCRIPTS, 'theme-check.ts'), '--all', '--record'], { cwd: root, log: join(jobs, 'theme-check.log') })
-    writeFileSync(themeCheckJob, `${JSON.stringify({ done: false, pid }, null, 2)}\n`)
+  // Once per theme, and again when an earlier run stopped before finishing. An unreadable record counts as none.
+  if (shopifyReady && (!job || (!job.done && !(job.pid && isJobAlive(job.pid, job.stamp))))) {
+    const pid = startDetached([process.execPath, join(SCRIPTS, 'theme-check.ts'), '--all', '--record'], { cwd: root, log: join(jobs, 'theme-check.log') })
+    writeJsonAtomic(themeCheckJob, { done: false, pid, stamp: processStamp(pid) } satisfies ThemeCheckJob)
     background.push('full Theme Check')
   }
   const signIn = async (service: 'shopify' | 'github') => {
-    const r = await exec(['bun', join(SCRIPTS, 'login.ts'), service], { cwd: root, timeout: 120_000 })
+    const r = await exec([process.execPath, join(SCRIPTS, 'login.ts'), service], { cwd: root, timeout: 120_000 })
     try {
       return JSON.parse(r.stdout.trim().split('\n').pop()!)
     } catch {
@@ -410,7 +413,10 @@ async function fix() {
     ok: failed.length === 0 && !(tooling instanceof Error),
     chart: installed.length ? installChart(installed) : 'All tools were already installed.',
     themeSetup: tooling instanceof Error ? { ok: false, message: tooling.message } : { ok: true, done: tooling.applied, profileSaved: true },
-    needsYou: failed.map((i) => ({ label: i.label, ...(i.admin ? { run: i.manual, why: 'needs your computer password' } : i.manual ? { do: i.manual } : { error: i.detail }) })),
+    needsYou: failed.map((i) => ({
+      label: i.label,
+      ...(i.admin ? { run: i.manual, why: 'needs your computer password' } : i.manual ? { do: i.manual, ...(i.detail ? { why: i.detail } : {}) } : { error: i.detail }),
+    })),
     skipped: [...skip],
     signIn: { ...(shopify ? { shopify } : {}), ...(github ? { github } : {}) },
     background,
@@ -420,14 +426,16 @@ async function fix() {
 async function wait() {
   const waits: Promise<unknown>[] = []
   for (const service of ['shopify', 'github'] as const) {
-    if (existsSync(join(jobs, `login-${service}.json`))) waits.push(exec(['bun', join(SCRIPTS, 'login.ts'), service, '--wait'], { cwd: root, timeout: 11 * 60_000 }))
+    if (existsSync(join(jobs, `login-${service}.json`))) waits.push(exec([process.execPath, join(SCRIPTS, 'login.ts'), service, '--wait'], { cwd: root, timeout: 11 * 60_000 }))
   }
   waits.push(
     (async () => {
       const end = Date.now() + 10 * 60_000
-      while (existsSync(themeCheckJob) && Date.now() < end) {
+      while (Date.now() < end) {
         const job = readThemeCheckJob()
-        if (!job || job.done || (job.pid && !isRunning(job.pid))) return
+        if (job === null) return
+        // Unreadable: it's being written, so read it again.
+        if (job && (job.done || (job.pid && !isJobAlive(job.pid, job.stamp)))) return
         await Bun.sleep(1000)
       }
     })()
@@ -445,7 +453,13 @@ if (process.argv.includes('--update')) {
 } else if (process.argv.includes('--skip-update')) {
   console.log(JSON.stringify(skipUpdate()))
 } else if (process.argv.includes('--fix')) {
-  console.log(JSON.stringify(await fix(), null, 2))
+  // A --store or --mode the profile can't take is the person's to correct, not a crash.
+  const r = await fix().catch((error: unknown) => {
+    if (error instanceof ProfileError) return { ok: false, message: error.message }
+    throw error
+  })
+  console.log(JSON.stringify(r, null, 2))
+  if (!r.ok && 'message' in r) process.exitCode = 1
 } else if (process.argv.includes('--wait')) {
   console.log(JSON.stringify(await wait(), null, 2))
 } else {

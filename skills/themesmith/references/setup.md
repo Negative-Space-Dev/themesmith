@@ -34,13 +34,15 @@ It checks everything at the same time, in a few seconds, and changes nothing. Se
 
 That is the only question. Don't ask about branches or anything else the doctor already worked out: it protects the base branch (and any branch GitHub Actions uses as a base) without asking. Once Shopify sign-in works, it also finds the branch the live theme follows, if it isn't protected yet: `--fix` protects it. Leave out the settings part when the theme already has its profile, and ask about the store only when `confirm` does: it wasn't found, several stores match ("which one: …?"), or it is marked as a guess. When `confirm` asks which folder's Prettier formats the theme, several folders have it: say which one you'd pick and why (the one with the Liquid plugin, or the one the theme's own build uses), and let them change it. Use your question tool if you have one, with two short options (go ahead, or change something). If they want something different, such as no GitHub CLI or a different store, note it for step 3. If they say no to everything, explain in one line what won't work, and stop.
 
+In GitHub mode, saved work carries the person's name and email. When the chart shows **Your name on saved work** or **Your email on saved work** as ✗, ask for them in the same message (for example "What name and email should your saved work show?"), and pass them in step 3.
+
 ## 3. Set everything up at once
 
 ```bash
-bun <skill>/scripts/doctor.ts --fix [--store <x>.myshopify.com] [--format-dir <folder>] [--skip <tool,...>]
+bun <skill>/scripts/doctor.ts --fix [--store <x>.myshopify.com] [--format-dir <folder>] [--skip <tool,...>] [--git-name "<name>"] [--git-email <email>]
 ```
 
-Pass only what the person changed or added in step 2, and `--format-dir` with the folder picked when `confirm` asked about the formatter; everything else comes from the confirmed settings. `--skip` takes tool names from the chart's `tools` list (`gh`, `npm`, and so on) for installs they declined. Turning down the GitHub CLI (`gh`) is remembered for this theme: setup finishes without it, and you give the person a link to open each pull request on GitHub themselves. The other tools are needed. Before running it, say one line: "Setting up now. This takes a minute or two."
+Pass only what the person changed or added in step 2, `--format-dir` with the folder picked when `confirm` asked about the formatter, and `--git-name` and `--git-email` with the name and email they gave (saved for every repository on this computer); everything else comes from the confirmed settings. `--store` also takes the store's admin link or its handle alone. `--skip` takes tool names from the chart's `tools` list (`gh`, `npm`, and so on) for installs they declined. Turning down the GitHub CLI (`gh`) is remembered for this theme: setup finishes without it, and you give the person a link to open each pull request on GitHub themselves. The other tools are needed. Before running it, say one line: "Setting up now. This takes a minute or two." Installs can take several minutes, up to 10, so run it with a 10-minute command timeout. If it prints `ok: false` with a `message`, it changed nothing: fix what the message says and run it again.
 
 It installs and updates the tools in parallel, saves the profile, and sets up the theme's formatting and checking tools and its `AGENTS.md` rules. The rules tell any agent that opens the theme without the skill how to install it on that computer. Then, in the background, it starts the sign-ins and a full Theme Check of the theme. When it finishes, send one message:
 
@@ -52,7 +54,7 @@ It installs and updates the tools in parallel, saves the profile, and sets up th
 >
 > Tell me when you're done.
 
-Leave out a sign-in whose `status` is `ok`, and the whole sign-in part when both are. Anything in `needsYou` comes next, one plain line each: an install that needs their computer password (give them the command to run), or one they do themselves (give them the link).
+Leave out a sign-in whose `status` is `ok`, and the whole sign-in part when both are. A sign-in whose `status` is `starting` has no link yet: say it is still starting, and run `bun <skill>/scripts/login.ts <shopify|github>` again in a minute for its link. Anything in `needsYou` comes next, one plain line each: an install that needs their computer password (give them the command to run), or one they do themselves (give them the link).
 
 ## 4. Finish
 
@@ -62,7 +64,7 @@ When they say they've signed in (or right away, if there was nothing to sign in 
 bun <skill>/scripts/doctor.ts --wait
 ```
 
-It waits for the sign-ins and the full Theme Check, then checks everything again. If `ready` is `true`, send:
+It waits for the sign-ins and the full Theme Check, then checks everything again. That can take up to 10 minutes, so run it with a 10-minute command timeout. If `ready` is `true`, send:
 
 > ✅ Setup is done. [themeCheck.summary in plain words, e.g. "Shopify's checker found no problems in your theme."] Now [their request in a few words].
 

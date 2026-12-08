@@ -2,9 +2,9 @@ import { afterEach, beforeEach, expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { delimiter, dirname, join, resolve } from 'node:path'
 import { stopDetached } from '../scripts/lib/exec.ts'
-import { installFakeShopify, pathWith, removeDir } from './helpers.ts'
+import { installCommand, installFakeShopify, pathWith, removeDir } from './helpers.ts'
 
 const DOCTOR = resolve(import.meta.dir, '../scripts/doctor.ts')
 let dir: string
@@ -32,21 +32,23 @@ else if (a[1] === 'check') console.log(JSON.stringify({ valid: true, issues: [],
   )
 }
 
+// The store the Shopify CLI last used is read from its config folder: never the real one in tests.
+const doctorEnv = (env: Record<string, string> = {}) => ({
+  ...process.env,
+  PATH: pathWith(join(dir, 'bin')),
+  BUN_INSTALL_GLOBAL_DIR: join(dir, 'no-bun-global'),
+  XDG_CONFIG_HOME: join(dir, 'config'),
+  APPDATA: join(dir, 'config'),
+  ...(process.platform === 'darwin' ? { HOME: join(dir, 'home') } : {}),
+  ...env,
+})
+
+function doctorRun(args: string[] = [], env: Record<string, string> = {}) {
+  return spawnSync(process.execPath, [DOCTOR, ...args], { cwd: theme, encoding: 'utf8', env: doctorEnv(env) })
+}
+
 function doctor(args: string[] = [], env: Record<string, string> = {}) {
-  const r = spawnSync('bun', [DOCTOR, ...args], {
-    cwd: theme,
-    encoding: 'utf8',
-    // The store the Shopify CLI last used is read from its config folder: never the real one in tests.
-    env: {
-      ...process.env,
-      PATH: pathWith(join(dir, 'bin')),
-      BUN_INSTALL_GLOBAL_DIR: join(dir, 'no-bun-global'),
-      XDG_CONFIG_HOME: join(dir, 'config'),
-      APPDATA: join(dir, 'config'),
-      ...(process.platform === 'darwin' ? { HOME: join(dir, 'home') } : {}),
-      ...env,
-    },
-  })
+  const r = doctorRun(args, env)
   try {
     return JSON.parse(r.stdout)
   } catch {
@@ -253,3 +255,50 @@ test('says when the theme\'s files are in a subfolder, which themesmith does not
   expect(r.theme.find((i) => i.name === 'theme folder')).toMatchObject({ status: 'missing', needs: 'you' })
   expect(r.theme.find((i) => i.name === 'theme folder')!.detail).toStartWith("the theme's files are in theme/")
 })
+
+test('--fix takes the store as an admin link or a bare handle', () => {
+  installShopify('5.0.1')
+  expect(doctor(['--fix', '--store', 'https://admin.shopify.com/store/MyStore/themes?x=1']).ok).toBe(true)
+  expect(JSON.parse(readFileSync(join(theme, '.agents/themesmith.json'), 'utf8')).store).toBe('mystore.myshopify.com')
+})
+
+test('--fix refuses a store or mode it can\'t use with a message, and saves nothing', () => {
+  installShopify('5.0.1')
+  const store = doctorRun(['--fix', '--store', 'my store!'])
+  expect(store.status).toBe(1)
+  expect(JSON.parse(store.stdout)).toEqual({ ok: false, message: 'store must be the *.myshopify.com domain, got "my store!"' })
+  const mode = doctorRun(['--fix', '--store', 'mystore', '--mode', 'ftp'])
+  expect(mode.status).toBe(1)
+  expect(JSON.parse(mode.stdout)).toEqual({ ok: false, message: 'mode must be "github" or "cli", got "ftp"' })
+  expect(existsSync(join(theme, '.agents/themesmith.json'))).toBe(false)
+})
+
+test('--wait reads the full Theme Check\'s record again when it is caught halfway through being written', async () => {
+  installShopify('5.0.1')
+  profile()
+  const record = join(theme, '.themesmith/jobs/theme-check.json')
+  write(record, '{"done": tr')
+  const proc = Bun.spawn([process.execPath, DOCTOR, '--wait'], { cwd: theme, stdout: 'pipe', env: doctorEnv() })
+  await Bun.sleep(1_500)
+  write(record, JSON.stringify({ done: true, summary: 'No problems found.', errors: [] }))
+  const out = JSON.parse(await new Response(proc.stdout).text())
+  expect(out.themeCheck).toEqual({ summary: 'No problems found.', errors: [] })
+}, 30_000)
+
+test('checks the GitHub sign-in to github.com, whatever other hosts the GitHub CLI knows', () => {
+  installShopify('5.0.1')
+  profile({ mode: 'github' })
+  installCommand(join(dir, 'bin'), 'gh', `process.exit(process.argv.slice(2).join(' ') === 'auth status --hostname github.com' ? 0 : 1)\n`)
+  expect(doctor().accounts.find((i: Item) => i.name === 'github sign-in')).toMatchObject({ status: 'ok' })
+})
+
+// Right after Bun is installed, it isn't on the PATH until a new terminal opens: setup runs on the Bun running it.
+const gitDir = dirname(Bun.which('git')!)
+test.skipIf(Bun.which('bun', { PATH: gitDir }) !== null)('sets up a new theme with Bun off the PATH', () => {
+  installShopify('5.0.1')
+  const r = doctor(['--fix', '--store', 'mystore.myshopify.com', '--skip', 'npm'], { PATH: [join(dir, 'bin'), gitDir].join(delimiter) })
+  expect(r).toMatchObject({ ok: true, themeSetup: { ok: true }, signIn: { shopify: { status: 'ok' } } })
+  expect(r.chart).not.toContain('Bun** | ❌')
+  const saved = JSON.parse(readFileSync(join(theme, '.agents/themesmith.json'), 'utf8'))
+  expect(saved.format[0].run).toStartWith('bun x prettier')
+}, 120_000)

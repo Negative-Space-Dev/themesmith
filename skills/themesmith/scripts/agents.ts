@@ -4,9 +4,10 @@
 //   bun agents.ts add <agent>        e.g. claude; prints what each agent needs
 //   bun agents.ts add --dir <path>   any other agent's skills folder, e.g. .gemini/skills
 //   bun agents.ts sync               rewrite every pointer from the current skills
+import { spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { findRoot } from './lib/profile.ts'
+import { findRoot, ProfileError } from './lib/profile.ts'
 
 // null skillsDir: the agent reads .agents/skills itself.
 const AGENTS: Record<string, { skillsDir: string | null }> = {
@@ -20,7 +21,15 @@ const POINTER_MARK = '<!-- themesmith:pointer -->'
 // Pointers written before the skill was renamed from theme-dev; `sync` rewrites or removes them like current ones.
 const LEGACY_POINTER_MARK = '<!-- theme-dev:pointer -->'
 
-const root = findRoot()
+// Before setup there is no profile to find the theme by: the repository's top folder, else this one.
+const root = (() => {
+  try {
+    return findRoot()
+  } catch (error) {
+    if (!(error instanceof ProfileError)) throw error
+    return spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).stdout?.trim() || process.cwd()
+  }
+})()
 
 function skills(): string[] {
   return readdirSync(join(root, SOURCE), { withFileTypes: true })
@@ -73,7 +82,12 @@ const changed: string[] = []
 
 if (command === 'add') {
   const dirFlag = rest.indexOf('--dir')
-  const agent = dirFlag === -1 ? AGENTS[rest[0] ?? ''] : { skillsDir: rest[dirFlag + 1].replace(/\/$/, '') }
+  const dir = rest[dirFlag + 1]
+  if (dirFlag !== -1 && (!dir || dir.startsWith('--'))) {
+    console.error('--dir needs the agent\'s skills folder, e.g. --dir .gemini/skills')
+    process.exit(2)
+  }
+  const agent = dirFlag === -1 ? AGENTS[rest[0] ?? ''] : { skillsDir: dir.replace(/\/$/, '') }
   if (!agent) {
     console.error(`Unknown agent "${rest[0] ?? ''}". Known: ${Object.keys(AGENTS).join(', ')}. For any other agent pass --dir <its skills folder>.`)
     process.exit(2)

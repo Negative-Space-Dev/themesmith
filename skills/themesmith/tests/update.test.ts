@@ -6,6 +6,7 @@ import { dirname, join, resolve } from 'node:path'
 import { removeDir } from './helpers.ts'
 
 const UPDATE = resolve(import.meta.dir, '../scripts/update.ts')
+const AGENTS = resolve(import.meta.dir, '../scripts/agents.ts')
 let dir: string
 let upstream: string
 let repo: string
@@ -126,4 +127,25 @@ test('a dry run changes nothing', () => {
   expect(update('--dry-run').skills[0].updated).toEqual(['SKILL.md'])
   expect(local('SKILL.md')).toBe('one\ntwo\nthree\nfour\nfive\n')
   expect(lock()).toEqual(before)
+})
+
+test('an install refused for one skill copies none of the others', () => {
+  // Sorts before themesmith, so it would be copied first.
+  release({ 'skills/aaa/SKILL.md': 'aaa\n' })
+  const r = spawnSync('bun', [UPDATE, 'install', upstream], { cwd: repo, encoding: 'utf8' })
+  expect(JSON.parse(r.stdout)).toEqual({ ok: false, error: `themesmith is already installed from ${upstream}. Run an update instead.` })
+  expect(existsSync(join(repo, '.agents/skills/aaa'))).toBe(false)
+})
+
+test('agents.ts adds pointer skills before the theme has a profile, from any folder in it', () => {
+  write(repo, '.agents/skills/themesmith/SKILL.md', '---\nname: themesmith\n---\nBody\n')
+  mkdirSync(join(repo, 'sections'))
+  const r = spawnSync('bun', [AGENTS, 'add', 'claude'], { cwd: join(repo, 'sections'), encoding: 'utf8' })
+  expect(JSON.parse(r.stdout)).toMatchObject({ ok: true, written: ['.claude/skills/themesmith/SKILL.md'] })
+  expect(readFileSync(join(repo, '.claude/skills/themesmith/SKILL.md'), 'utf8')).toStartWith('---\nname: themesmith\n---\n<!-- themesmith:pointer -->')
+})
+
+test('agents.ts add --dir without a folder says what it needs', () => {
+  const r = spawnSync('bun', [AGENTS, 'add', '--dir'], { cwd: repo, encoding: 'utf8' })
+  expect([r.status, r.stderr.trim()]).toEqual([2, "--dir needs the agent's skills folder, e.g. --dir .gemini/skills"])
 })

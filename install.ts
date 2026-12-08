@@ -41,7 +41,12 @@ for (const dir of targets) {
   for (const name of skills) {
     const path = join(dir, name)
     const source = join(SKILLS, name)
-    if (lstatSync(path, { throwIfNoEntry: false })) {
+    const entry = lstatSync(path, { throwIfNoEntry: false })
+    // A link to a folder that's gone (a moved or deleted checkout) installs nothing, so it's replaced.
+    if (entry?.isSymbolicLink() && !existsSync(path)) {
+      unlinkSync(path)
+      result.removed.push(path)
+    } else if (entry) {
       if (ours(path) && resolve(dirname(path), readlinkSync(path)) === source) result.unchanged.push(path)
       else result.skipped.push({ path, reason: 'something else is already installed under this name; move it away and run again' })
       continue
@@ -59,7 +64,8 @@ const installs = uninstall
       skills
         .filter((name) => existsSync(join(SKILLS, name, 'package.json')))
         .map(async (name) => {
-          const proc = Bun.spawn(['bun', 'install', '--frozen-lockfile'], { cwd: join(SKILLS, name), stdout: 'pipe', stderr: 'pipe' })
+          // This Bun by path: one installed this session isn't on the PATH until a new terminal opens.
+          const proc = Bun.spawn([process.execPath, 'install', '--frozen-lockfile'], { cwd: join(SKILLS, name), stdout: 'pipe', stderr: 'pipe' })
           const [code, err] = await Promise.all([proc.exited, new Response(proc.stderr).text()])
           return { skill: name, ok: code === 0, ...(code === 0 ? {} : { error: err.trim().split('\n').slice(-5).join('\n') }) }
         })
