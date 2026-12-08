@@ -12,9 +12,10 @@ import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import { defaultBranch } from './lib/git.ts'
 import { exec } from './lib/exec.ts'
-import { findRoot, globMatch, loadProfile } from './lib/profile.ts'
-import { SKILL_DIR } from './lib/run.ts'
-import { runShopifyJson } from './lib/shopify.ts'
+import { writeJsonAtomic } from './lib/job.ts'
+import { globMatch } from './lib/profile.ts'
+import { locateTheme, SKILL_DIR } from './lib/run.ts'
+import { runShopifyJsonAsync } from './lib/shopify.ts'
 import { THEME_CHECK_PACKAGE } from './lib/tools.ts'
 
 type Offense = { check: string; file: string; line: number; column: number; severity: 'error' | 'warning' | 'info'; message: string }
@@ -24,8 +25,10 @@ const THEME_DIRS = ['assets', 'blocks', 'config', 'layout', 'locales', 'sections
 // Past this many files the full check, which reads the theme once, is quicker than checking file by file.
 const MAX_FILES = 150
 
-const root = findRoot()
-const profile = loadProfile(root)
+const { root, profile } = locateTheme((message) => {
+  console.error(message)
+  process.exit(2)
+})
 const args = process.argv.slice(2)
 const all = args.includes('--all')
 const record = args.includes('--record')
@@ -45,7 +48,7 @@ const libraryReady = existsSync(join(SKILL_DIR, 'node_modules', THEME_CHECK_PACK
 async function checkFiles(paths: string[], baseline?: string): Promise<Offense[]> {
   if (paths.length === 0) return []
   const lib = join(SKILL_DIR, 'scripts', 'lib')
-  const r = await exec(['bun', `--tsconfig-override=${join(lib, 'tsconfig.isolated.json')}`, join(lib, 'theme-check-files.ts'), root, ...(baseline ? ['--baseline', baseline] : []), ...paths], { cwd: root })
+  const r = await exec([process.execPath, `--tsconfig-override=${join(lib, 'tsconfig.isolated.json')}`, join(lib, 'theme-check-files.ts'), root, ...(baseline ? ['--baseline', baseline] : []), ...paths], { cwd: root })
   if (!r.ok) throw new Error(`Theme Check could not run:\n${r.stderr.split('\n').slice(-15).join('\n')}`)
   return JSON.parse(r.stdout) as Offense[]
 }
@@ -58,7 +61,7 @@ function themePath(reported: string): string {
 }
 
 async function checkAll(): Promise<Offense[]> {
-  const r = runShopifyJson<{ issues: CliIssue[] }>(['theme', 'check', '--path', root, '--fail-level', 'error'], { cwd: root })
+  const r = await runShopifyJsonAsync<{ issues: CliIssue[] }>(['theme', 'check', '--path', root, '--fail-level', 'error'], { cwd: root, timeout: 10 * 60_000 })
   if (r.kind === 'error') throw new Error(`Theme Check could not run: ${r.error.message}`)
   return r.result.issues.map((i) => ({
     check: i.check,
@@ -76,13 +79,15 @@ if (!full && files.length === 0) {
   process.exit(0)
 }
 
-// Each file as it was before this work started, or nothing for a file this work added.
+// Each file as it was before this work started, or nothing for a file this work added. While a merge of the base
+// branch waits to be saved (after `start.ts --update`), that is the base branch as merged.
 function earlierVersions(): Map<string, string> {
   const out = new Map<string, string>()
   if (profile.mode === 'github') {
     const git = (...a: string[]) => spawnSync('git', a, { cwd: root, encoding: 'utf8' })
     const branch = defaultBranch(root) ?? 'main'
-    const base = [`origin/${branch}`, branch].map((ref) => git('merge-base', 'HEAD', ref).stdout.trim()).find(Boolean)
+    const merging = git('rev-parse', '-q', '--verify', 'MERGE_HEAD').stdout.trim()
+    const base = merging || [`origin/${branch}`, branch].map((ref) => git('merge-base', 'HEAD', ref).stdout.trim()).find(Boolean)
     if (!base) return out
     for (const f of files) {
       const shown = git('show', `${base}:${f}`)
@@ -150,8 +155,7 @@ const summary =
 
 if (record) {
   const path = join(root, '.themesmith', 'jobs', 'theme-check.json')
-  mkdirSync(dirname(path), { recursive: true })
-  writeFileSync(path, `${JSON.stringify({ done: true, finishedAt: new Date().toISOString(), summary, errors, warningCount: warnings.length }, null, 2)}\n`)
+  writeJsonAtomic(path, { done: true, finishedAt: new Date().toISOString(), summary, errors, warningCount: warnings.length })
 }
 
 for (const o of [...errors, ...warnings]) console.log(`${o.severity.padEnd(7)} ${o.file}:${o.line}  ${o.message} (${o.check})`)

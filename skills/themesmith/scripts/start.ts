@@ -14,7 +14,7 @@
 // where `git stash pop` brings them back.
 import { existsSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
-import { defaultBranch } from './lib/git.ts'
+import { defaultBranch, GIT_ENV } from './lib/git.ts'
 import { exec } from './lib/exec.ts'
 import { findRoot, isProtectedBranch, loadProfile, parseProfile, PROFILE_PATH, ProfileError, type Profile } from './lib/profile.ts'
 import { Run } from './lib/run.ts'
@@ -30,7 +30,7 @@ const setupList = join(root, '.themesmith', 'setup-files.json')
 const setupFiles = existsSync(setupList) ? (JSON.parse(readFileSync(setupList, 'utf8')) as string[]) : []
 
 async function git(...gitArgs: string[]) {
-  const r = await exec(['git', ...gitArgs], { cwd: root, timeout: 120_000 })
+  const r = await exec(['git', ...gitArgs], { cwd: root, timeout: 120_000, env: GIT_ENV })
   return { ok: r.ok, out: r.out }
 }
 
@@ -39,15 +39,25 @@ async function locate(): Promise<{ root: string; profile: Profile }> {
     const root = findRoot()
     return { root, profile: loadProfile(root) }
   } catch (error) {
-    if (!(error instanceof ProfileError) || !args.includes('--update')) throw error
-    const top = await exec(['git', 'rev-parse', '--show-toplevel'])
-    if (!top.ok) throw error
-    const root = top.stdout.trim()
-    const base = defaultBranch(root) ?? 'main'
-    await exec(['git', 'fetch', 'origin', base], { cwd: root, timeout: 120_000 })
-    const shown = await exec(['git', 'show', `origin/${base}:${PROFILE_PATH}`], { cwd: root })
-    if (!shown.ok) throw error
+    if (!(error instanceof ProfileError)) throw error
+    const fromBase = args.includes('--update') ? await profileOnBase() : null
+    if (fromBase) return fromBase
+    return new Run(process.cwd()).fail('profile', error.message)
+  }
+}
+
+async function profileOnBase(): Promise<{ root: string; profile: Profile } | null> {
+  const top = await exec(['git', 'rev-parse', '--show-toplevel'])
+  if (!top.ok) return null
+  const root = top.stdout.trim()
+  const base = defaultBranch(root) ?? 'main'
+  await exec(['git', 'fetch', 'origin', base], { cwd: root, timeout: 120_000 })
+  const shown = await exec(['git', 'show', `origin/${base}:${PROFILE_PATH}`], { cwd: root })
+  if (!shown.ok) return null
+  try {
     return { root, profile: parseProfile(JSON.parse(shown.stdout)) }
+  } catch {
+    return null
   }
 }
 
@@ -56,8 +66,6 @@ if (!name && !keepGoing) run.fail('arguments', 'Pass a short name for the work, 
 
 const current = await git('branch', '--show-current')
 const base = defaultBranch(root) ?? 'main'
-// The fetch runs while the current branch is inspected.
-const fetched = keepGoing ? null : git('fetch', 'origin', base)
 
 if (keepGoing) {
   if (!current.out || isProtectedBranch(profile, current.out)) run.fail('branch', `"${current.out || 'this commit'}" is protected, so work can't continue on it. Pass a name to start a new branch.`)
@@ -65,6 +73,9 @@ if (keepGoing) {
   if (args.includes('--update')) await bringInBase()
 } else {
   const branch = name!.toLowerCase().replace(/[^a-z0-9/-]+/g, '-').replace(/^-+|-+$/g, '')
+  // Fetched first, so work already merged into the base on GitHub doesn't count as this branch's own.
+  const fetch = await git('fetch', 'origin', base)
+  if (!fetch.ok) run.fail('fetch', `Could not get the latest "${base}" from GitHub:\n${fetch.out}`)
   if (current.out && !isProtectedBranch(profile, current.out) && !args.includes('--new')) {
     const own = await git('log', '--oneline', `origin/${base}..HEAD`)
     if (own.ok && own.out) {
@@ -89,10 +100,9 @@ if (keepGoing) {
       )
     }
   }
-  const fetch = await fetched!
-  if (!fetch.ok) run.fail('fetch', `Could not get the latest "${base}" from GitHub:\n${fetch.out}`)
-  // Uncommitted changes, such as the files setup just wrote, come along to the new branch.
-  const created = await git('switch', '-c', branch, `origin/${base}`)
+  // Uncommitted changes, such as the files setup just wrote, come along to the new branch. It doesn't track the base:
+  // with push.default=upstream, a plain push would go to the base branch.
+  const created = await git('switch', '--no-track', '-c', branch, `origin/${base}`)
   if (!created.ok) run.fail('branch', `Could not create "${branch}":\n${created.out}`)
   run.ok('branch', `${branch}, from the latest ${base}`)
   // New work starts with a clean review record (see references/review.md).

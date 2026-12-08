@@ -9,24 +9,29 @@
 //                                   work branch (never a protected one): it overwrites the branch on GitHub, but only
 //                                   if nobody pushed to it since this save fetched it
 import { spawnSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { defaultBranch } from './lib/git.ts'
+import { defaultBranch, GIT_ENV } from './lib/git.ts'
 import { stopDev } from './lib/dev.ts'
 import { exec } from './lib/exec.ts'
 import { changedThemeFiles, findThemes, updatePreview, type Failure } from './lib/preview.ts'
-import { isProtectedBranch, loadProfile } from './lib/profile.ts'
-import { arg, Run } from './lib/run.ts'
+import { isProtectedBranch } from './lib/profile.ts'
+import { arg, locateOrFail, Run } from './lib/run.ts'
+
+const ENV = { ...process.env, ...GIT_ENV }
 
 function git(...args: string[]) {
-  const r = spawnSync('git', args, { cwd: root, encoding: 'utf8' })
+  const r = spawnSync('git', args, { cwd: root, encoding: 'utf8', env: ENV })
   return { ok: r.status === 0, out: `${r.stdout ?? ''}${r.stderr ?? ''}`.trim() }
 }
+
+// Names Git prints, NUL-separated (-z) so they come back unquoted.
+const names = (...args: string[]) => spawnSync('git', args, { cwd: root, encoding: 'utf8', env: ENV }).stdout.split('\0').filter(Boolean)
 
 // Changed and new files, by their real names: -z keeps Git from quoting names with spaces or accents. A rename is
 // followed by its old name, which is skipped.
 function changedFiles(): string[] {
-  const fields = spawnSync('git', ['status', '--porcelain=v1', '-z', '--untracked-files=all'], { cwd: root, encoding: 'utf8' }).stdout.split('\0')
+  const fields = spawnSync('git', ['status', '--porcelain=v1', '-z', '--untracked-files=all'], { cwd: root, encoding: 'utf8', env: ENV }).stdout.split('\0')
   const files: string[] = []
   for (let i = 0; i < fields.length; i++) {
     if (fields[i].length < 4) continue
@@ -36,10 +41,29 @@ function changedFiles(): string[] {
   return files.filter((file) => existsSync(join(root, file)))
 }
 
+// The files to format and check. While a merge from `start.ts --update` waits to be saved, a file it brought in as
+// the base branch has it was formatted and checked there already, so only files that differ from it count — even
+// if an earlier failed save unstaged a base-added file back into an untracked file.
+function filesToPrepare(): string[] {
+  const changed = changedFiles()
+  if (!merging) return changed
+  const untrackedDiff = names('ls-files', '--others', '--exclude-standard', '-z').filter((f) => {
+    const base = spawnSync('git', ['show', `MERGE_HEAD:${f}`], { cwd: root, env: ENV })
+    if (base.status !== 0) return true
+    try {
+      return !readFileSync(join(root, f)).equals(base.stdout)
+    } catch {
+      return true
+    }
+  })
+  const differ = new Set([...names('diff', '--name-only', '-z', 'MERGE_HEAD'), ...untrackedDiff])
+  return changed.filter((f) => differ.has(f))
+}
+
 // Files about to be saved that still hold the <<<<<<< ======= >>>>>>> markers of a merge someone didn't finish
 // combining (after `start.ts --update`, say).
 function conflictMarkers(): string[] {
-  const check = spawnSync('git', ['-c', 'core.quotepath=false', 'diff', '--cached', '--check'], { cwd: root, encoding: 'utf8' }).stdout
+  const check = spawnSync('git', ['-c', 'core.quotepath=false', 'diff', '--cached', '--check'], { cwd: root, encoding: 'utf8', env: ENV }).stdout
   return [...new Set([...check.matchAll(/^(.+?):\d+: leftover conflict marker$/gm)].map((m) => m[1]))]
 }
 
@@ -47,7 +71,7 @@ function conflictMarkers(): string[] {
 function devModeIn(ref: ':' | 'HEAD'): string[] {
   return profile.devModeMarkers
     .filter((m) => {
-      const r = spawnSync('git', ['show', `${ref === ':' ? ':' : 'HEAD:'}${m.file}`], { cwd: root, encoding: 'utf8' })
+      const r = spawnSync('git', ['show', `${ref === ':' ? ':' : 'HEAD:'}${m.file}`], { cwd: root, encoding: 'utf8', env: ENV })
       return r.status === 0 && r.stdout.includes(m.contains)
     })
     .map((m) => `${m.file} contains "${m.contains}"`)
@@ -58,13 +82,12 @@ function failWith(f: Failure): never {
   run.fail(step, message, extra)
 }
 
-const root = spawnSync('git', ['rev-parse', '--show-toplevel'], { encoding: 'utf8' }).stdout.trim()
+const { root, profile } = locateOrFail()
 const run: Run = new Run(root)
 const message = arg('--message')
 const push = !process.argv.includes('--no-push')
 if (!message) run.fail('arguments', 'Pass --message "<what changed, in plain words>".')
 
-const profile = loadProfile(root)
 const branch = git('branch', '--show-current').out
 if (!branch) run.fail('branch', 'Not on a branch (detached HEAD). Create or switch to a branch first.')
 const forceWithLease = process.argv.includes('--force-with-lease')
@@ -79,22 +102,29 @@ if (stopDev(root) > 0) run.ok('local preview', 'stopped, so its dev-mode files s
 
 // Fetching the branch also tells whether it is on GitHub yet: a branch that isn't fails with "couldn't find
 // remote ref".
-const fetched = push ? exec(['git', 'fetch', 'origin', branch], { cwd: root, timeout: 120_000 }) : null
+const fetched = push ? exec(['git', 'fetch', 'origin', branch], { cwd: root, timeout: 120_000, env: GIT_ENV }) : null
 const themesFound = push ? findThemes(root, profile, branch) : null
-await run.prepare(profile, changedFiles())
+// A merge `start.ts --update` brought in, waiting for this save to commit it.
+const merging = git('rev-parse', '-q', '--verify', 'MERGE_HEAD').ok
+await run.prepare(profile, filesToPrepare())
+
+// Takes everything back out of the commit-to-be, leaving the folder as it is. Unlike `git reset`, it keeps an
+// unfinished merge, so the next save still commits it as one.
+const unstage = () => git('restore', '--staged', '--', ':/')
 
 let committed: string[] = []
-if (spawnSync('git', ['status', '--porcelain'], { cwd: root, encoding: 'utf8' }).stdout.trim() !== '') {
-  git('add', '-A')
+git('add', '-A')
+// A submodule holding files its build wrote counts as changed, yet has nothing to commit.
+if (merging || !git('diff', '--cached', '--quiet').ok) {
   const unmerged = conflictMarkers()
   if (unmerged.length > 0) {
-    git('reset', '-q')
+    unstage()
     run.fail('conflicts', `These files still have <<<<<<< ======= >>>>>>> markers from combining two versions: ${unmerged.join(', ')}. Combine both versions in each and remove the markers, then save again. Nothing was saved.`, { files: unmerged })
   }
   // The last word on dev mode is what Git is about to save, whatever happened in the folder since the build.
   const staged = devModeIn(':')
   if (staged.length > 0) {
-    git('reset', '-q')
+    unstage()
     run.fail('dev mode check', `Dev-mode files were about to be saved: ${staged.join('; ')}. Nothing was saved. Run the build and save again.`)
   }
   const commit = git('commit', '-m', message!)
@@ -142,7 +172,9 @@ const mergeBase = git('merge-base', 'HEAD', `origin/${defaultBranch(root) ?? 'ma
 const files = await changedThemeFiles(root, remote.ok ? `origin/${branch}` : mergeBase.ok ? mergeBase.out : null)
 
 const dropped = forceWithLease && lease ? githubOnly() : []
-const pushed = forceWithLease && lease ? git('push', `--force-with-lease=${branch}:${lease}`, '-u', 'origin', branch) : git('push', '-u', 'origin', branch)
+// The full name on both sides, so the push goes to this branch on GitHub whatever push.default or the upstream says.
+const ref = `refs/heads/${branch}`
+const pushed = forceWithLease && lease ? git('push', `--force-with-lease=${ref}:${lease}`, '-u', 'origin', `HEAD:${ref}`) : git('push', '-u', 'origin', `HEAD:${ref}`)
 if (!pushed.ok) {
   run.fail(
     'push',

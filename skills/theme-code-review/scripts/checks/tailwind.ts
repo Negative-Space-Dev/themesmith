@@ -1,4 +1,11 @@
-import { emit, readExistingFiles, scanHtmlElements } from "../lib/io";
+import {
+  emit,
+  LIQUID_OUTPUT,
+  LIQUID_TAG,
+  lineNumberAt,
+  scanHtmlElements,
+  type SourceFile,
+} from "../lib/io";
 
 const ARBITRARY_UTILITY =
   /^!?-?(?:[a-z]+(?:-[a-z]+)*)?-?\[[^\]]+\]/i;
@@ -15,20 +22,26 @@ const ACCEPTABLE_ARBITRARY = [
   /\[var\(--/i,
 ];
 
-function extractClassTokens(text: string): string[] {
+const LIQUID = new RegExp(`${LIQUID_OUTPUT}|${LIQUID_TAG}`, "g");
+
+// The utilities in a class list, without the Liquid that picks them (`{{ classes[0] }}`, `{% if full %}`).
+function classTokens(value: string): string[] {
+  return value.replace(LIQUID, " ").split(/\s+/).filter(Boolean);
+}
+
+// `className`, expression-valued `class={…}` (JSX/Preact), and `@apply` lists. Directly quoted HTML `class`
+// attributes go through `scanHtmlElements`, which sees a tag written across lines whole.
+function extractLineTokens(line: string): string[] {
   const tokens: string[] = [];
 
-  for (const match of text.matchAll(
-    /\bclass(?:Name)?\s*=\s*(?:"([^"]*)"|'([^']*)'|`([^`]*)`|\{`([^`]*)`\}|\{"([^"]*)"\}|\{'([^']*)'\})/gi,
+  for (const match of line.matchAll(
+    /(?<![\w-])(?:className\s*=\s*(?:"([^"]*)"|'([^']*)'|`([^`]*)`|\{`([^`]*)`\}|\{"([^"]*)"\}|\{'([^']*)'\})|class\s*=\s*(?:`([^`]*)`|\{`([^`]*)`\}|\{"([^"]*)"\}|\{'([^']*)'\}))/g,
   )) {
-    const value = match[1] ?? match[2] ?? match[3] ?? match[4] ?? match[5] ?? match[6];
-    if (value) {
-      tokens.push(...value.split(/\s+/).filter(Boolean));
-    }
+    tokens.push(...classTokens(match.slice(1).find((v) => v !== undefined) ?? ""));
   }
 
-  for (const match of text.matchAll(/@apply\s+([^;]+)/gi)) {
-    tokens.push(...match[1].split(/\s+/).filter(Boolean));
+  for (const match of line.matchAll(/@apply\s+([^;]+)/gi)) {
+    tokens.push(...classTokens(match[1]));
   }
 
   return tokens;
@@ -70,11 +83,10 @@ function isArbitraryColorUtility(token: string): boolean {
   return ARBITRARY_COLOR_VALUE.test(value.trim());
 }
 
-export function checkTailwind(filePaths: string[]): void {
-  const files = readExistingFiles(filePaths);
+export function checkTailwind(files: SourceFile[]): void {
   const reported = new Set<string>();
 
-  function reportLine(location: string, tokens: string[]): void {
+  function report(location: string, tokens: string[]): void {
     for (const token of tokens) {
       const key = `${location}\t${token}`;
       if (reported.has(key)) {
@@ -96,24 +108,17 @@ export function checkTailwind(filePaths: string[]): void {
 
   for (const file of files) {
     file.lines.forEach((line, index) => {
-      const location = `${file.path}:${index + 1}`;
-      const tokens = extractClassTokens(line);
-
-      if (tokens.length > 0) {
-        reportLine(location, tokens);
-      }
+      report(`${file.path}:${index + 1}`, extractLineTokens(line));
     });
   }
 
-  scanHtmlElements(files, ({ file, lineNumber, tag }) => {
-    const location = `${file.path}:${lineNumber}`;
-    const classMatch = tag.match(/\bclass\s*=\s*("([^"]*)"|'([^']*)')/i);
-    const classValue = classMatch?.[2] ?? classMatch?.[3];
-
-    if (!classValue) {
+  scanHtmlElements(files, ({ file, index, tag }) => {
+    const classMatch = tag.match(/(?<![\w-])class\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
+    if (!classMatch) {
       return;
     }
 
-    reportLine(location, classValue.split(/\s+/).filter(Boolean));
+    const line = lineNumberAt(file.lineStarts, index + (classMatch.index ?? 0));
+    report(`${file.path}:${line}`, classTokens(classMatch[1] ?? classMatch[2]));
   });
 }

@@ -4,17 +4,16 @@
 //                            connected to the branch is the person's to remove, in Shopify admin.
 import { exec } from './lib/exec.ts'
 import { devContext, findThemes, previewLinks } from './lib/preview.ts'
-import { findRoot, loadProfile } from './lib/profile.ts'
+import { locateTheme } from './lib/run.ts'
 import { runShopifyJsonAsync } from './lib/shopify.ts'
 
-const root = findRoot()
-const profile = loadProfile(root)
-const branch = (await exec(['git', 'branch', '--show-current'], { cwd: root })).stdout.trim()
-const command = process.argv[2] ?? 'status'
 const print: (value: unknown, ok?: boolean) => never = (value, ok = true) => {
   console.log(JSON.stringify(value, null, 2))
   process.exit(ok ? 0 : 1)
 }
+const { root, profile } = locateTheme((message) => print({ ok: false, message }, false))
+const branch = (await exec(['git', 'branch', '--show-current'], { cwd: root })).stdout.trim()
+const command = process.argv[2] ?? 'status'
 
 const found = await findThemes(root, profile, branch)
 if (!found.ok) print(found, false)

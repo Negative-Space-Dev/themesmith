@@ -15,31 +15,31 @@ import { checkVideo } from "./checks/video";
 import { checkLiquidPerformance } from "./checks/liquid-performance";
 import { checkModalsDialogs } from "./checks/modals-dialogs";
 import { checkTailwind } from "./checks/tailwind";
-import { getFindingCount } from "./lib/io";
+import { getFindingCount, readSourceFiles, type SourceFile } from "./lib/io";
 
-const CHECKS = {
+const CHECKS: Record<string, (files: SourceFile[]) => void> = {
   images: checkImages,
   video: checkVideo,
   "liquid-performance": checkLiquidPerformance,
   "modals-dialogs": checkModalsDialogs,
   tailwind: checkTailwind,
-} as const;
+};
 
-type CheckName = keyof typeof CHECKS;
+const REVIEWABLE_SOURCE_PATTERN = /\.(?:liquid|html?|jsx?|mjs|cjs|tsx?|css|scss|pcss)$/i;
+const MINIFIED_BUNDLE_PATTERN = /\.min\.(?:m?js|css)$/i;
 
-const REVIEWABLE_SOURCE_PATTERN = /\.(liquid|html?|js|mjs|cjs|ts|tsx|css)$/i;
-
-function reviewableSourcePaths(filePaths: string[]): string[] {
-  const filtered = filePaths.filter((filePath) =>
-    REVIEWABLE_SOURCE_PATTERN.test(filePath),
+// The theme source files among the inputs. Nothing to review (a diff of only JSON settings) is not an error.
+function readReviewableFiles(filePaths: string[]): SourceFile[] {
+  const reviewable = filePaths.filter(
+    (filePath) => REVIEWABLE_SOURCE_PATTERN.test(filePath) && !MINIFIED_BUNDLE_PATTERN.test(filePath),
   );
 
-  if (filtered.length === 0) {
-    console.error("no reviewable theme source files");
-    process.exit(2);
+  if (reviewable.length === 0) {
+    console.error("no reviewable theme source files; nothing to check");
+    process.exit(0);
   }
 
-  return filtered;
+  return readSourceFiles(reviewable);
 }
 
 function usage(): never {
@@ -58,7 +58,7 @@ if (command === "detect") {
     usage();
   }
 
-  for (const category of detectCategories(reviewableSourcePaths(args))) {
+  for (const category of detectCategories(readReviewableFiles(args))) {
     console.log(category);
   }
   process.exit(0);
@@ -71,22 +71,17 @@ if (command === "check") {
     usage();
   }
 
-  if (category === "all") {
-    const sourcePaths = reviewableSourcePaths(filePaths);
-    for (const run of Object.values(CHECKS)) {
-      run(sourcePaths);
-    }
-    process.exit(getFindingCount() > 0 ? 1 : 0);
-  }
-
-  const run = CHECKS[category as CheckName];
-  if (!run) {
+  if (category !== "all" && !Object.hasOwn(CHECKS, category)) {
     console.error(`unknown category: ${category}`);
     usage();
-  } else {
-    run(reviewableSourcePaths(filePaths));
-    process.exit(getFindingCount() > 0 ? 1 : 0);
   }
+
+  const files = readReviewableFiles(filePaths);
+  const categories = category === "all" ? detectCategories(files) : [category];
+  for (const name of categories) {
+    CHECKS[name](files);
+  }
+  process.exit(getFindingCount() > 0 ? 1 : 0);
 }
 
 usage();

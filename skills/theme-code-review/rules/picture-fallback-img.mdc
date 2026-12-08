@@ -4,7 +4,7 @@ id: IMG-06
 alwaysApply: false
 ---
 
-# IMG-06 — picture element has fallback img
+# IMG-06 — <picture> art-direction has matching fallback img
 
 ## Rationale
 

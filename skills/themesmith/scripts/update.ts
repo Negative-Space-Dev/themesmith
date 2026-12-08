@@ -189,10 +189,10 @@ try {
     const names = isFolder(source)
       ? readdirSync(join(source, 'skills'), { withFileTypes: true }).filter((d) => d.isDirectory() && existsSync(join(source, 'skills', d.name, 'SKILL.md'))).map((d) => d.name).sort()
       : git(clone(source), 'ls-tree', '-d', '--name-only', `${ref}:skills`).toString().split('\n').filter(Boolean)
-    for (const name of names) {
-      if (lock.skills[name]) throw new Error(`${name} is already installed from ${lock.skills[name].source}. Run an update instead.`)
-      outcomes.push(apply(name, { source, path: `skills/${name}`, commit: '' }, ref))
-    }
+    // Every name is checked before any is copied, so a refused install writes nothing.
+    const taken = names.find((name) => lock.skills[name])
+    if (taken) throw new Error(`${taken} is already installed from ${lock.skills[taken].source}. Run an update instead.`)
+    for (const name of names) outcomes.push(apply(name, { source, path: `skills/${name}`, commit: '' }, ref))
   } else {
     const only = arg('--skill')
     const names = only ? [only] : Object.keys(lock.skills)

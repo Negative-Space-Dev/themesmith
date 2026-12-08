@@ -1,20 +1,18 @@
-import { emit, readExistingFiles, scanHtmlTags } from "../lib/io";
+import { emit, hasAttribute, scanHtmlTags, type SourceFile } from "../lib/io";
 
-export function checkVideo(filePaths: string[]): void {
-  const files = readExistingFiles(filePaths);
-
+export function checkVideo(files: SourceFile[]): void {
   scanHtmlTags(files, "video", ({ file, lineNumber, tag }) => {
     const location = `${file.path}:${lineNumber}`;
 
-    if (!/\bposter\s*=/i.test(tag)) {
+    if (!hasAttribute(tag, "poster")) {
       emit("VID-01", location, "<video> without poster");
     }
 
-    if (/\bautoplay\b/i.test(tag)) {
-      if (!/\bmuted\b/i.test(tag)) {
+    if (hasAttribute(tag, "autoplay", { boolean: true })) {
+      if (!hasAttribute(tag, "muted", { boolean: true })) {
         emit("VID-02", location, "<video autoplay> without muted");
       }
-      if (!/\bplaysinline\b/i.test(tag)) {
+      if (!hasAttribute(tag, "playsinline", { boolean: true })) {
         emit("VID-02", location, "<video autoplay> without playsinline");
       }
     }
@@ -35,7 +33,7 @@ export function checkVideo(filePaths: string[]): void {
       return;
     }
 
-    if (!/\bloading\s*=\s*["']lazy["']/i.test(tag)) {
+    if (!/(?<![\w-])loading\s*=\s*(?:"lazy"|'lazy'|lazy(?=\s|>|\/?>|$))/i.test(tag)) {
       emit(
         "VID-03",
         location,

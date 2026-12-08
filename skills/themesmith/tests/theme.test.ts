@@ -25,10 +25,14 @@ const themes = () => JSON.parse(read(shop, 'themes.json')) as { id: number; name
 const draftId = () => themes().find((t) => t.role === 'unpublished')!.id
 
 function theme(...args: string[]): Result {
+  return themeWith({}, ...args)
+}
+
+function themeWith(env: Record<string, string>, ...args: string[]): Result {
   const r = spawnSync('bun', [join(SKILL_DIR, 'scripts/theme.ts'), ...args], {
     cwd: folder,
     encoding: 'utf8',
-    env: { ...process.env, PATH: pathWith(bin), FAKE_SHOPIFY: shop },
+    env: { ...process.env, PATH: pathWith(bin), FAKE_SHOPIFY: shop, ...env },
   })
   try {
     return JSON.parse(r.stdout) as Result
@@ -288,4 +292,46 @@ test('after someone deletes the draft in Shopify admin, push --name puts the wor
   expect(r.ok).toBe(true)
   const draft = themes().find((t) => t.name === 'Fall sale again')!
   expect(read(themeDir(draft.id), 'sections/hero.liquid')).toBe('<h1>Sale</h1>\n')
+})
+
+test('stops a push to an existing draft that hangs and runs it again', () => {
+  theme('start')
+  theme('push', '--name', 'Fall sale')
+  const id = draftId()
+  write(shop, 'stall', 'once\n')
+  write(folder, 'sections/hero.liquid', '<h1>Sale</h1>\n')
+  const r = themeWith({ THEMESMITH_STALL_SECONDS: '2' }, 'push')
+  expect(r.ok).toBe(true)
+  expect(read(shop, 'calls.log').match(new RegExp(`^theme push --theme ${id} `, 'gm'))).toHaveLength(2)
+  expect(read(folder, `.themesmith/jobs/shopify-theme-push-${id}.stalled.log`)).toContain('Uploading files to remote theme [97%]')
+  expect(read(themeDir(id), 'sections/hero.liquid')).toBe('<h1>Sale</h1>\n')
+}, 60_000)
+
+test('does not retry a hanging first --unpublished push, so it cannot create a second draft', () => {
+  theme('start')
+  write(shop, 'stall', 'once\n')
+  write(folder, 'sections/hero.liquid', '<h1>Sale</h1>\n')
+  const r = themeWith({ THEMESMITH_STALL_SECONDS: '2' }, 'push', '--name', 'Fall sale')
+  expect(r.ok).toBe(false)
+  expect(read(shop, 'calls.log').match(/^theme push --unpublished /gm)).toHaveLength(1)
+}, 60_000)
+
+test('--keep-local is only for the first start, never over work that was started before', () => {
+  theme('start')
+  write(folder, 'sections/hero.liquid', '<h1>Unpushed</h1>\n')
+  const r = theme('start', '--keep-local')
+  expect(r.ok).toBe(false)
+  expect(r.steps.at(-1)!.step).toBe('arguments')
+  expect(read(folder, 'sections/hero.liquid')).toBe('<h1>Unpushed</h1>\n')
+})
+
+test('status reports the draft and the live theme, with a working preview link', () => {
+  theme('start')
+  theme('push', '--name', 'Fall sale')
+  write(themeDir(LIVE), 'templates/index.json', '{"v":"customizer"}\n')
+  const r = theme('status') as Result & { draft: { preview: string; changedOnShopify: string[] }; live: { changedOnShopify: string[] } }
+  expect(r.ok).toBe(true)
+  expect(r.draft.preview).toBe(`https://example.myshopify.com/?preview_theme_id=${draftId()}`)
+  expect(r.draft.changedOnShopify).toEqual([])
+  expect(r.live.changedOnShopify).toEqual(['templates/index.json'])
 })

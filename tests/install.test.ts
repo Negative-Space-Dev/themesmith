@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, expect, test } from 'bun:test'
 import { spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -9,9 +9,15 @@ let dir: string
 let checkout: string
 let home: string
 
+type Result = { ok: boolean; linked: string[]; unchanged: string[]; removed: string[]; skipped: { path: string }[]; libraries: { skill: string; ok: boolean }[] }
+
 function install(...args: string[]) {
-  const r = spawnSync('bun', [join(checkout, 'install.ts'), ...args], { encoding: 'utf8', env: { ...process.env, HOME: home, USERPROFILE: home } })
-  return JSON.parse(r.stdout) as { ok: boolean; linked: string[]; unchanged: string[]; removed: string[]; skipped: { path: string }[] }
+  return installWith({}, ...args)
+}
+
+function installWith(env: Record<string, string>, ...args: string[]) {
+  const r = spawnSync(process.execPath, [join(checkout, 'install.ts'), ...args], { encoding: 'utf8', env: { ...process.env, HOME: home, USERPROFILE: home, ...env } })
+  return JSON.parse(r.stdout) as Result
 }
 
 function skill(name: string) {
@@ -69,4 +75,30 @@ test('uninstall removes only the links this checkout made', () => {
   expect(existsSync(claude('themesmith'))).toBe(false)
   expect(existsSync(claude('my-own-skill'))).toBe(true)
   expect(readFileSync(join(checkout, 'skills/themesmith/SKILL.md'), 'utf8')).toBe('---\nname: themesmith\n---\n')
+})
+
+test('replaces a link left behind by a checkout that was moved or deleted', () => {
+  mkdirSync(join(home, '.claude/skills'), { recursive: true })
+  symlinkSync(join(dir, 'old-checkout/skills/themesmith'), claude('themesmith'), 'junction')
+  const result = install()
+  expect(result.ok).toBe(true)
+  expect(result.linked).toContain(claude('themesmith'))
+  expect(readlinkSync(claude('themesmith'))).toBe(join(checkout, 'skills/themesmith'))
+})
+
+test('never replaces a working link to another install of the same skill', () => {
+  const other = join(dir, 'other-checkout/skills/themesmith')
+  mkdirSync(other, { recursive: true })
+  mkdirSync(join(home, '.claude/skills'), { recursive: true })
+  symlinkSync(other, claude('themesmith'), 'junction')
+  const result = install()
+  expect([result.ok, result.skipped.map((s) => s.path)]).toEqual([false, [claude('themesmith')]])
+  expect(readlinkSync(claude('themesmith'))).toBe(other)
+})
+
+test('installs a skill\'s libraries with the Bun running it, even when Bun is not on the PATH yet', () => {
+  writeFileSync(join(checkout, 'skills/themesmith/package.json'), JSON.stringify({ name: 'themesmith', private: true }))
+  const result = installWith({ PATH: '' })
+  expect(result.libraries).toEqual([{ skill: 'themesmith', ok: true }])
+  expect(result.ok).toBe(true)
 })

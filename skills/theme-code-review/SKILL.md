@@ -2,10 +2,9 @@
 name: theme-code-review
 description: >-
   Master Shopify theme code review. Scans changed Liquid/JS/CSS, detects which
-  best-practice categories apply (images, video, modals, Liquid performance,
-  Tailwind CSS, accessibility, etc.), runs automatic checks, proposes targeted
-  fixes, and
-  outputs a consistent report of manual checks and proposed changes. Use when
+  best-practice categories apply (images, video, modals and dialogs, Liquid
+  performance, Tailwind CSS), runs automatic checks, proposes targeted fixes,
+  and outputs a consistent report of manual checks and proposed changes. Use when
   reviewing Shopify theme code, a section/snippet, or a theme PR, or when the
   user asks for a theme code review or best-practice audit.
 ---
@@ -44,9 +43,9 @@ See `checklist/_SCHEMA.md` and `rules/README.md`.
 
 ## Prerequisites
 
-Mechanical checks run via **Bun**. Requires [Bun](https://bun.sh) installed. For
-maintenance commands (`typecheck`, `sync-rules`), run `bun install` in
-`scripts/` first.
+Mechanical checks run via **Bun**. Requires [Bun](https://bun.sh) installed;
+the checks and `sync-rules` need no install. To typecheck the scripts, run
+`bun install` and then `bun run typecheck` from the repository root.
 
 ## Workflow
 
@@ -63,10 +62,15 @@ Review progress:
 
 ### 1. Determine target files
 
-Default to the current branch diff from the theme root:
+Default to the current branch's changes from the theme root: commits since it
+left the default branch, uncommitted edits, and new untracked files.
 
 ```bash
-git diff --name-only --diff-filter=d $(git merge-base HEAD origin/main 2>/dev/null || echo HEAD~1)..HEAD
+base=$(git symbolic-ref --quiet --short refs/remotes/origin/HEAD 2>/dev/null || echo origin/main)
+{
+  git diff --name-only --relative --diff-filter=d "$(git merge-base HEAD "$base" 2>/dev/null || git rev-parse --verify --quiet HEAD~1 || echo HEAD)"
+  git ls-files --others --exclude-standard
+} | sort -u
 ```
 
 If no meaningful diff, ask the user for paths. Focus on changed files/regions.
@@ -95,8 +99,11 @@ For each applicable item, verify item-level `applies-when`. Then:
   metadata (still no rule file yet unless you need the "How to check" section).
 
 Auto-checks emit failures only. Track pass / fail / skipped per item ID from
-the applicable checklist plus the command output. Exit codes: `0` no findings,
-`1` findings emitted, `2` invalid input/usage.
+the applicable checklist plus the command output. Exit codes: `0` no findings
+(or no reviewable source files among the inputs), `1` findings emitted, `2`
+invalid usage or no readable input. Unreadable paths are skipped with a warning
+on stderr. Checks ignore Liquid comments, `{% raw %}` blocks, HTML comments, and
+minified bundles (`*.min.js`, `*.min.css`).
 
 ### 5. Load rules for failures and manual items
 
@@ -125,6 +132,8 @@ bun "<skill-dir>/scripts/cli.ts" check modals-dialogs <file> [<file> ...]
 bun "<skill-dir>/scripts/cli.ts" check tailwind <file> [<file> ...]
 bun "<skill-dir>/scripts/cli.ts" check all <file> [<file> ...]
 ```
+
+`check all` runs only the categories `detect` finds for the files.
 
 ### 7. Emit report
 

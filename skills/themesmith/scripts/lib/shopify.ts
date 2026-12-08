@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync, realpathSync, rmdirSync, symlinkSync, unlinkSync } from 'node:fs'
+import { existsSync, mkdtempSync, realpathSync, renameSync, rmdirSync, symlinkSync, unlinkSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { dirname, join, resolve, sep } from 'node:path'
 import { exec } from './exec.ts'
@@ -13,7 +13,7 @@ const ENTRY = join('node_modules', '@shopify', 'cli', 'bin', 'run.js')
 
 export function shopifyEntry(): string | null {
   const bin = Bun.which('shopify')
-  const real = bin ? realpathSync(bin) : null
+  const real = bin ? realOrNull(bin) : null
   const bunGlobal = process.env.BUN_INSTALL_GLOBAL_DIR ?? join(process.env.BUN_INSTALL ?? join(homedir(), '.bun'), 'install', 'global')
   const candidates = [
     // `shopify` on PATH first, so this runs the same version the person gets by typing it. Bun and npm on
@@ -25,6 +25,15 @@ export function shopifyEntry(): string | null {
     join(bunGlobal, ENTRY),
   ]
   return candidates.find((c) => existsSync(c)) ?? null
+}
+
+// A `shopify` link whose target was removed (an uninstalled CLI) has no real path.
+function realOrNull(path: string): string | null {
+  try {
+    return realpathSync(path)
+  } catch {
+    return null
+  }
 }
 
 export function shopifyCommand(): string[] | null {
@@ -103,6 +112,45 @@ export async function runShopifyJsonAsync<T>(args: string[], options: { cwd: str
   } finally {
     linked.done()
   }
+}
+
+// --verbose makes the CLI print each request as it goes: a healthy push never went 4 seconds without a new line.
+// So a CLI that prints nothing new for this long is stuck, most often on one upload request that never gets an
+// answer and has no timeout of its own. Its log (.themesmith/jobs/shopify-theme-<command>[-<theme>].log) shows where.
+const STALL_SECONDS = Number(process.env.THEMESMITH_STALL_SECONDS ?? 30)
+// Stuck uploads come in bursts: two or three runs in a row have hung, then the next went through.
+const STALL_RETRIES = 3
+
+// What a CLI event line reports, without its timestamp, so the same message printed again isn't progress.
+function eventMessage(line: string): string {
+  try {
+    return (JSON.parse(line) as { message?: string }).message ?? line
+  } catch {
+    return line
+  }
+}
+
+// Runs `shopify theme <args>` against `store` from the theme folder `root`, running it again when it gets stuck.
+// Every theme command is safe to repeat, and a push only uploads what the theme doesn't have yet. Each command
+// keeps its own log, named after the theme it works on, so commands running together never share one.
+export async function runShopifyThemeCli<T>(root: string, store: string, args: string[]): Promise<JsonOutcome<T>> {
+  const theme = args.includes('--theme') ? args[args.indexOf('--theme') + 1] : undefined
+  const name = [args[0], theme].filter(Boolean).join('-').replace(/[^\w.-]+/g, '-')
+  const log = join(root, '.themesmith', 'jobs', `shopify-theme-${name}.log`)
+  const run = () =>
+    runShopifyJsonAsync<T>(['theme', ...args, '--store', store, '--no-input', '--no-color', '--verbose'], { cwd: root, timeout: 15 * 60_000, stallTimeout: STALL_SECONDS * 1000, log, progress: eventMessage })
+  let r = await run()
+  // `--unpublished` creates a new theme on every call, so retrying after a mid-upload stall would create a duplicate.
+  const canRetry = !args.includes('--unpublished')
+  for (let retry = 0; canRetry && retry < STALL_RETRIES && r.kind === 'error' && r.error.type === 'stalled'; retry++) {
+    try {
+      renameSync(log, log.replace(/\.log$/, '.stalled.log'))
+    } catch {
+      // No log to keep (it couldn't be written); the command runs again all the same.
+    }
+    r = await run()
+  }
+  return r
 }
 
 // Names what the CLI was last doing, from its last progress or diagnostic event, and where its log is.

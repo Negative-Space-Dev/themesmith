@@ -68,6 +68,16 @@ export function parseProfile(raw: unknown): Profile {
   }
 }
 
+// The store's .myshopify.com address from the ways people write it: a bare handle, a link to the store, or a link
+// to its admin (admin.shopify.com/store/<handle>/...). Anything else comes back as is, for parseProfile to refuse.
+export function normalizeStore(input: string): string {
+  const s = input.trim().toLowerCase().replace(/^https?:\/\//, '')
+  const admin = s.match(/^admin\.shopify\.com\/store\/([^/?#]+)/)
+  if (admin) return `${admin[1]}.myshopify.com`
+  const host = s.replace(/[/?#].*$/, '')
+  return /^[a-z0-9][a-z0-9-]*$/.test(host) ? `${host}.myshopify.com` : host
+}
+
 // `*` matches any run of characters, including `/`.
 export function globMatch(pattern: string, value: string): boolean {
   const source = pattern.replace(/[.+^${}()|[\]\\]/g, '\\$&').replace(/\*+/g, '.*').replace(/\?/g, '.')

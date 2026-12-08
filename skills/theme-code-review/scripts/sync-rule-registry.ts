@@ -32,9 +32,13 @@ for (const entry of RULE_REGISTRY) {
   const content = bodyMatch?.[1]?.trim() ?? body;
   const heading = `# ${entry.id} — ${entry.title}`;
 
-  const updated = /^#\s/m.test(content)
-    ? content.replace(/^#[^\n]+/, heading)
-    : `${heading}\n\n${content}`;
+  // The first top-level heading before any code block, which may hold `# comment` lines.
+  const existing = /^#\s[^\n]*/m.exec(content);
+  const fence = content.indexOf("```");
+  const updated =
+    existing && (fence === -1 || existing.index < fence)
+      ? content.slice(0, existing.index) + heading + content.slice(existing.index + existing[0].length)
+      : `${heading}\n\n${content}`;
 
   const normalized = updated
     .replace(/^(# [^\n]+\n)\n?\1/m, "$1")
@@ -89,9 +93,6 @@ for (const file of readdirSync(checklistDir)) {
         content = content.replaceAll(pattern, replacement);
         changed = true;
       }
-    }
-    if (!content.includes(replacement) && content.includes(`#### ${entry.id}`)) {
-      // noop — handled by replace
     }
   }
   if (changed) {

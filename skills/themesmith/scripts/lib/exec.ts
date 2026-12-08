@@ -1,6 +1,6 @@
 // Runs commands without blocking, so independent work (checks, installs, builds) can run at the same time.
-import { closeSync, mkdirSync, openSync, writeSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { closeSync, mkdirSync, openSync, readFileSync, writeSync } from 'node:fs'
+import { delimiter, dirname, join } from 'node:path'
 
 // `stopped` says why a command was killed: it made no progress for `stallTimeout` ms, or ran past `timeout` ms.
 export type ExecResult = { ok: boolean; code: number | null; stdout: string; stderr: string; out: string; stopped?: 'stalled' | 'timeout' }
@@ -30,17 +30,52 @@ export function shellArgs(command: string): string[] {
 
 const verbatim = (cmd: string[]) => windows && cmd[0] === 'cmd.exe'
 
+// Bun's own folder goes last on PATH, so a command that runs `bun` finds the Bun running this script even before
+// Bun's installer has added it to the shell's PATH, without changing which of its other programs a command picks.
+// Windows names the variable `Path`, case-insensitively, so every spelling of it becomes one.
+function withBunOnPath(env: Record<string, string | undefined>): Record<string, string | undefined> {
+  const out = { ...env }
+  const keys = Object.keys(out).filter((k) => (windows ? k.toUpperCase() === 'PATH' : k === 'PATH'))
+  const path = keys.map((k) => out[k]).filter(Boolean).at(-1) ?? ''
+  for (const k of keys) delete out[k]
+  const bunDir = dirname(process.execPath)
+  const dirs = path.split(delimiter).filter(Boolean)
+  out[keys[0] ?? 'PATH'] = dirs.includes(bunDir) ? path : [...dirs, bunDir].join(delimiter)
+  return out
+}
+
+const childEnv = (extra?: Record<string, string | undefined>) => withBunOnPath({ ...process.env, ...extra })
+
+// Stops a command and every process it started. A command with a time limit runs in a process group of its own on
+// Mac and Linux, so the group goes at once; on Windows, taskkill follows the process tree.
+function killTree(proc: { pid: number; kill: (signal?: number | NodeJS.Signals) => void }) {
+  if (windows) Bun.spawnSync(['taskkill', '/pid', String(proc.pid), '/t', '/f'], { stdout: 'ignore', stderr: 'ignore' })
+  else {
+    try {
+      process.kill(-proc.pid, 'SIGKILL')
+      return
+    } catch {}
+  }
+  proc.kill('SIGKILL')
+}
+
+// After a command is stopped, a process it started that escaped the kill can still hold its output open; its output
+// stops being awaited this long after the command ended.
+const DRAIN_GRACE = 1_000
+
 export async function exec(cmd: string[], options: ExecOptions = {}): Promise<ExecResult> {
   const log = options.log ? openLog(options.log) : null
+  const limited = Boolean(options.stallTimeout || options.timeout)
   let proc
   try {
     proc = Bun.spawn(cmd, {
       cwd: options.cwd,
-      env: options.env ? { ...process.env, ...options.env } : undefined,
+      env: childEnv(options.env),
       windowsVerbatimArguments: verbatim(cmd),
       stdin: 'ignore',
       stdout: 'pipe',
       stderr: 'pipe',
+      detached: limited && !windows,
     })
   } catch (error) {
     // The program doesn't exist.
@@ -51,12 +86,19 @@ export async function exec(cmd: string[], options: ExecOptions = {}): Promise<Ex
   const started = Date.now()
   let heard = started
   let stopped: ExecResult['stopped']
-  const watch = (options.stallTimeout || options.timeout) && setInterval(() => {
-    const now = Date.now()
-    if (options.stallTimeout && now - heard >= options.stallTimeout) stopped = 'stalled'
-    else if (options.timeout && now - started >= options.timeout) stopped = 'timeout'
-    if (stopped) proc.kill('SIGKILL')
-  }, Math.min(1_000, options.stallTimeout ?? 1_000, options.timeout ?? 1_000))
+  let onKilled = () => {}
+  const killed = new Promise<void>((resolve) => (onKilled = resolve))
+  const watch =
+    limited &&
+    setInterval(() => {
+      const now = Date.now()
+      if (options.stallTimeout && now - heard >= options.stallTimeout) stopped = 'stalled'
+      else if (options.timeout && now - started >= options.timeout) stopped = 'timeout'
+      if (!stopped) return
+      clearInterval(watch as Timer)
+      killTree(proc)
+      onKilled()
+    }, Math.min(1_000, options.stallTimeout ?? 1_000, options.timeout ?? 1_000))
   const report = options.progress ?? ((line: string) => line)
   let lastReport: string | undefined
   let partial = ''
@@ -70,18 +112,34 @@ export async function exec(cmd: string[], options: ExecOptions = {}): Promise<Ex
       lastReport = now
     }
   }
-  const read = async (stream: ReadableStream<Uint8Array>, onText: (text: string) => void) => {
+  const read = (stream: ReadableStream<Uint8Array>, onText: (text: string) => void) => {
+    const reader = stream.getReader()
     const decoder = new TextDecoder()
     let text = ''
-    for await (const chunk of stream) {
-      const part = decoder.decode(chunk, { stream: true })
-      text += part
-      onText(part)
-    }
-    return text + decoder.decode()
+    const done = (async () => {
+      try {
+        while (true) {
+          const { done, value } = await reader.read()
+          if (done) break
+          const part = decoder.decode(value, { stream: true })
+          text += part
+          onText(part)
+        }
+      } catch {
+        // Cancelled after the command was stopped.
+      }
+      return text + decoder.decode()
+    })()
+    return { done, cancel: () => reader.cancel().catch(() => {}) }
   }
+  const out = read(proc.stdout, () => (heard = Date.now()))
+  const err = read(proc.stderr, onStderr)
   try {
-    const [stdout, stderr, code] = await Promise.all([read(proc.stdout, () => (heard = Date.now())), read(proc.stderr, onStderr), proc.exited])
+    const code = await proc.exited
+    const drained = Promise.all([out.done, err.done])
+    await Promise.race([drained, killed.then(() => Bun.sleep(DRAIN_GRACE))])
+    await Promise.all([out.cancel(), err.cancel()])
+    const [stdout, stderr] = await drained
     return { ok: code === 0 && !stopped, code, stdout, stderr, out: `${stdout}${stderr}`.trim(), ...(stopped ? { stopped } : {}) }
   } finally {
     if (watch) clearInterval(watch)
@@ -143,7 +201,7 @@ export function startDetached(cmd: string[], options: { cwd: string; log: string
   const line = verbatim(cmd) ? [process.execPath, join(import.meta.dir, 'detach.ts'), ...cmd] : cmd
   const proc = Bun.spawn(line, {
     cwd: options.cwd,
-    env: options.env ? { ...process.env, ...options.env } : undefined,
+    env: childEnv(options.env),
     stdin: 'ignore',
     stdout: fd,
     stderr: fd,
@@ -154,18 +212,41 @@ export function startDetached(cmd: string[], options: { cwd: string; log: string
   return proc.pid
 }
 
-export function isRunning(pid: number): boolean {
+// When a process started, as the system reports it, or null where that can't be read. A process ID is reused once
+// its process ends, so a recorded ID only still names the same process while this matches too.
+export function processStart(pid: number): string | null {
   try {
-    process.kill(pid, 0)
-    return true
+    if (process.platform === 'linux') {
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
+      // Fields after the name, which is in parentheses and can hold spaces; the start time is field 22.
+      return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19] ?? null
+    }
+    const r = Bun.spawnSync(
+      windows ? ['powershell', '-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${pid}).StartTime.ToFileTimeUtc()`] : ['ps', '-o', 'lstart=', '-p', String(pid)],
+      { stdout: 'pipe', stderr: 'ignore' }
+    )
+    const out = r.stdout.toString().trim()
+    return r.exitCode === 0 && out ? out : null
   } catch {
-    return false
+    return null
   }
 }
 
-// Stops a detached command and everything it started.
-export function stopDetached(pid: number) {
-  if (!isRunning(pid)) return
+// With `started` (from processStart), only while the ID still names that same process.
+export function isRunning(pid: number, started?: string | null): boolean {
+  try {
+    process.kill(pid, 0)
+  } catch {
+    return false
+  }
+  if (!started) return true
+  const now = processStart(pid)
+  return now === null || now === started
+}
+
+// Stops a detached command and everything it started, unless its ID now names another process.
+export function stopDetached(pid: number, started?: string | null) {
+  if (!isRunning(pid, started)) return
   if (windows) {
     Bun.spawnSync(['taskkill', '/pid', String(pid), '/t', '/f'])
     return

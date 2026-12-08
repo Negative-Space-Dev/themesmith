@@ -15,7 +15,7 @@ function write(file: string, content = '') {
 
 function setup(...args: string[]) {
   const r = spawnSync('bun', [SETUP, ...args], { cwd: repo, encoding: 'utf8' })
-  if (r.status !== 0) throw new Error(r.stderr)
+  if (r.status !== 0) throw new Error((JSON.parse(r.stdout) as { message: string }).message)
   return JSON.parse(r.stdout) as {
     missingThemeCheckIgnores: { pattern: string; reason: string }[]
     missingInstructions: string[]
@@ -177,8 +177,8 @@ test('lists every folder with Prettier for the agent to ask, and uses the one --
   expect(setup()).toMatchObject({ packageDir: 'frontend', packageDirOptions: ['frontend', 'tools', 'web'] })
   // Setting up stops until the folder is picked, so nothing is installed into the wrong one.
   const refused = spawnSync('bun', [SETUP, '--apply'], { cwd: repo, encoding: 'utf8' })
-  expect(refused.status).not.toBe(0)
-  expect(refused.stderr).toContain('Pass --format-dir')
+  expect(refused.status).toBe(1)
+  expect(JSON.parse(refused.stdout)).toEqual({ ok: false, message: 'Prettier is set up in frontend, tools, web. Pass --format-dir with the folder that formats the theme.' })
   expect(setup('--format-dir', 'web/')).toMatchObject({ packageDir: 'web', packageDirOptions: [] })
   expect(() => setup('--format-dir', 'nowhere')).toThrow("--format-dir nowhere isn't a folder with a package.json")
   // A flag without its folder is refused, not taken as no choice.
@@ -186,4 +186,24 @@ test('lists every folder with Prettier for the agent to ask, and uses the one --
   // Once the profile's format command runs in one of them, that's the choice.
   write('.agents/themesmith.json', JSON.stringify({ store: 'example.myshopify.com', mode: 'cli', format: [{ cwd: 'tools', run: 'bun x prettier --write {files}' }] }))
   expect(setup()).toMatchObject({ packageDir: 'tools', packageDirOptions: [] })
+})
+
+// Right after Bun is installed, it isn't on the PATH until a new terminal opens. Git is needed to find the repo.
+const gitDir = dirname(Bun.which('git')!)
+const withoutBun = (...args: string[]) => spawnSync(process.execPath, [SETUP, ...args], { cwd: repo, encoding: 'utf8', env: { ...process.env, PATH: gitDir } })
+
+test.skipIf(Bun.which('bun', { PATH: gitDir }) !== null)('checks Prettier with the Bun running it, and still saves a format command for any computer', () => {
+  const r = withoutBun()
+  expect(r.status).toBe(0)
+  const out = JSON.parse(r.stdout)
+  expect(out.liquidReady).toBe(true)
+  expect(out.profile.format[0].run).toBe('bun x prettier --config .prettierrc.json --write {files}')
+})
+
+test.skipIf(Bun.which('pnpm', { PATH: gitDir }) !== null)('names the package manager the theme uses when it is not installed', () => {
+  write('package.json', JSON.stringify({ private: true }))
+  write('pnpm-lock.yaml', 'lockfileVersion: 9.0\n')
+  const r = withoutBun('--apply')
+  expect(r.status).toBe(1)
+  expect(JSON.parse(r.stdout)).toEqual({ ok: false, message: "pnpm isn't installed on this computer. Install pnpm (or run `corepack enable`) and run setup again." })
 })
