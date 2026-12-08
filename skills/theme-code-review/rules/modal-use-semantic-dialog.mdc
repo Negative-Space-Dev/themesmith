@@ -4,7 +4,7 @@ id: MODAL-01
 alwaysApply: false
 ---
 
-# MODAL-01 — Use semantic dialog
+# MODAL-01 — Use semantic dialog (<dialog> or role="dialog")
 
 ## Rationale
 

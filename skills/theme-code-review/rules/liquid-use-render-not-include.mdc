@@ -4,7 +4,7 @@ id: LIQUID-04
 alwaysApply: false
 ---
 
-# LIQUID-04 — Use render instead of deprecated include
+# LIQUID-04 — Use {% render %} instead of deprecated {% include %}
 
 ## Rationale
 

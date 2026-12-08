@@ -50,7 +50,7 @@ export const RULE_REGISTRY: RuleEntry[] = [
   {
     id: "IMG-06",
     slug: "picture-fallback-img",
-    title: "picture element has fallback img",
+    title: "<picture> art-direction has matching fallback img",
     description:
       "Use when building or editing art-directed Shopify image markup with <picture> or multiple <source> elements. Ensure the picture includes a fallback <img> with image rules applied.",
   },
@@ -94,7 +94,7 @@ export const RULE_REGISTRY: RuleEntry[] = [
   {
     id: "MODAL-01",
     slug: "modal-use-semantic-dialog",
-    title: "Use semantic dialog",
+    title: 'Use semantic dialog (<dialog> or role="dialog")',
     description:
       "Use when building or editing Shopify modal, drawer, popup, quick-view, newsletter, cart drawer, size guide, or popover UI. Modal containers need semantic <dialog> or role=\"dialog\" markup.",
   },
@@ -158,7 +158,7 @@ export const RULE_REGISTRY: RuleEntry[] = [
   {
     id: "LIQUID-04",
     slug: "liquid-use-render-not-include",
-    title: "Use render instead of deprecated include",
+    title: "Use {% render %} instead of deprecated {% include %}",
     description:
       "Use when building or editing Shopify Liquid snippets, sections, or legacy theme code that contains {% include %}. Replace include with {% render %} and pass needed values explicitly.",
   },
