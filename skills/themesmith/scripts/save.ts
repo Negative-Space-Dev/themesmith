@@ -9,7 +9,7 @@
 //                                   work branch (never a protected one): it overwrites the branch on GitHub, but only
 //                                   if nobody pushed to it since this save fetched it
 import { spawnSync } from 'node:child_process'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { defaultBranch, GIT_ENV } from './lib/git.ts'
 import { stopDev } from './lib/dev.ts'
@@ -42,11 +42,21 @@ function changedFiles(): string[] {
 }
 
 // The files to format and check. While a merge from `start.ts --update` waits to be saved, a file it brought in as
-// the base branch has it was formatted and checked there already, so only files that differ from it count.
+// the base branch has it was formatted and checked there already, so only files that differ from it count — even
+// if an earlier failed save unstaged a base-added file back into an untracked file.
 function filesToPrepare(): string[] {
   const changed = changedFiles()
   if (!merging) return changed
-  const differ = new Set([...names('diff', '--name-only', '-z', 'MERGE_HEAD'), ...names('ls-files', '--others', '--exclude-standard', '-z')])
+  const untrackedDiff = names('ls-files', '--others', '--exclude-standard', '-z').filter((f) => {
+    const base = spawnSync('git', ['show', `MERGE_HEAD:${f}`], { cwd: root, env: ENV })
+    if (base.status !== 0) return true
+    try {
+      return !readFileSync(join(root, f)).equals(base.stdout)
+    } catch {
+      return true
+    }
+  })
+  const differ = new Set([...names('diff', '--name-only', '-z', 'MERGE_HEAD'), ...untrackedDiff])
   return changed.filter((f) => differ.has(f))
 }
 

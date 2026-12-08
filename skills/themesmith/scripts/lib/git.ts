@@ -31,6 +31,22 @@ export function onGitHub(origin: string): boolean {
   return r.status === 0 && /^hostname\s+github\.com\s*$/im.test(r.stdout)
 }
 
+// The GitHub hostname for an origin URL (supporting GitHub Enterprise and SSH host aliases), defaulting to
+// github.com for local paths or missing remotes.
+export function githubHost(origin: string): string {
+  const trimmed = origin.trim()
+  if (!trimmed || trimmed.startsWith('/') || trimmed.startsWith('file://') || /^[A-Za-z]:[\\/]/.test(trimmed)) return 'github.com'
+  const https = trimmed.match(/^https?:\/\/(?:[^@/\s]+@)?([^:/\s]+)/i)?.[1]
+  if (https) return https.toLowerCase()
+  const ssh = trimmed.match(/^(?:ssh:\/\/)?(?:[^@/\s]+@)?([^:/\\\s]+)[:/]/)?.[1]
+  if (!ssh) return 'github.com'
+  if (/^github\.com$/i.test(ssh)) return 'github.com'
+  const r = spawnSync('ssh', ['-G', ssh], { encoding: 'utf8', timeout: 5_000 })
+  const resolved = r.status === 0 ? r.stdout.match(/^hostname\s+(\S+)\s*$/im)?.[1] : undefined
+  if (resolved && resolved.includes('.')) return resolved.toLowerCase()
+  return ssh.includes('.') ? ssh.toLowerCase() : 'github.com'
+}
+
 // The repository's name from its origin: git@github.com:acme/theme.git, https://github.com/acme/theme and a local
 // C:\\repos\\theme.git are all "theme".
 export function repoNameOf(origin: string): string | null {

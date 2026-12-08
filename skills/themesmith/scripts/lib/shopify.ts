@@ -140,7 +140,9 @@ export async function runShopifyThemeCli<T>(root: string, store: string, args: s
   const run = () =>
     runShopifyJsonAsync<T>(['theme', ...args, '--store', store, '--no-input', '--no-color', '--verbose'], { cwd: root, timeout: 15 * 60_000, stallTimeout: STALL_SECONDS * 1000, log, progress: eventMessage })
   let r = await run()
-  for (let retry = 0; retry < STALL_RETRIES && r.kind === 'error' && r.error.type === 'stalled'; retry++) {
+  // `--unpublished` creates a new theme on every call, so retrying after a mid-upload stall would create a duplicate.
+  const canRetry = !args.includes('--unpublished')
+  for (let retry = 0; canRetry && retry < STALL_RETRIES && r.kind === 'error' && r.error.type === 'stalled'; retry++) {
     try {
       renameSync(log, log.replace(/\.log$/, '.stalled.log'))
     } catch {

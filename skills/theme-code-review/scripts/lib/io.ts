@@ -24,26 +24,45 @@ let findingCount = 0;
 export const LIQUID_OUTPUT = String.raw`\{\{(?:(?!\}\})[\s\S])*\}\}`;
 export const LIQUID_TAG = String.raw`\{%(?:(?!%\})[\s\S])*%\}`;
 
-// Matched left to right, so the opener that comes first wins: an `<!--` inside a Liquid string stays code, and a
-// `{% comment %}` inside an HTML comment is blanked with it. Ordinary Liquid (the second group) is matched to step
-// over it, and to blank the `#` comment lines of a `{% liquid %}` tag.
+// The inside of an opening tag, up to its closing `>`. A `>` inside Liquid (`{% if count > 0 %}`) or inside a
+// quoted attribute value doesn't end the tag.
+const TAG_BODY = String.raw`(?:${LIQUID_TAG}|${LIQUID_OUTPUT}|"[^"]*"|'[^']*'|\{(?![{%])|[^>{"'])*`;
+
+const LIQUID_COMMENTS = new RegExp(
+  `(${[
+    String.raw`\{%-?\s*comment\s*-?%\}[\s\S]*?\{%-?\s*endcomment\s*-?%\}`,
+    String.raw`\{%-?\s*raw\s*-?%\}[\s\S]*?\{%-?\s*endraw\s*-?%\}`,
+    String.raw`\{%-?\s*#(?:(?!%\})[\s\S])*%\}`,
+  ].join("|")})|${LIQUID_OUTPUT}|${LIQUID_TAG}`,
+  "g",
+);
+
+// Matched left to right, so the opener that comes first wins: an `<!--` inside a Liquid string or an HTML tag's
+// quoted attribute stays code, and a `{% comment %}` inside an HTML comment is blanked with it.
 const COMMENTS = new RegExp(
   `(${[
     String.raw`\{%-?\s*comment\s*-?%\}[\s\S]*?\{%-?\s*endcomment\s*-?%\}`,
     String.raw`\{%-?\s*raw\s*-?%\}[\s\S]*?\{%-?\s*endraw\s*-?%\}`,
     String.raw`\{%-?\s*#(?:(?!%\})[\s\S])*%\}`,
     String.raw`<!--[\s\S]*?-->`,
-  ].join("|")})|${LIQUID_OUTPUT}|${LIQUID_TAG}`,
-  "g",
+  ].join("|")})|(<\\s*[a-z][\\w:-]*\\b${TAG_BODY}>)|${LIQUID_OUTPUT}|${LIQUID_TAG}`,
+  "gi",
 );
 
 const blank = (text: string) => text.replace(/[^\n]/g, " ");
 
+function blankLiquidTag(match: string): string {
+  if (!/^\{%-?\s*liquid\b/.test(match)) return match;
+  return match.replace(/^([ \t]*)(#.*?)(-?%\}\s*)?$/gm, (_, indent: string, text: string, close = "") => indent + blank(text) + close);
+}
+
 function blankComments(content: string): string {
-  return content.replace(COMMENTS, (match, comment: string | undefined) => {
+  return content.replace(COMMENTS, (match, comment: string | undefined, htmlTag: string | undefined) => {
     if (comment !== undefined) return blank(match);
-    if (!/^\{%-?\s*liquid\b/.test(match)) return match;
-    return match.replace(/^([ \t]*)(#.*?)(-?%\}\s*)?$/gm, (_, indent: string, text: string, close = "") => indent + blank(text) + close);
+    if (htmlTag !== undefined) {
+      return htmlTag.replace(LIQUID_COMMENTS, (m, lc: string | undefined) => (lc !== undefined ? blank(m) : blankLiquidTag(m)));
+    }
+    return blankLiquidTag(match);
   });
 }
 
@@ -120,10 +139,6 @@ export function scanMatches(
     }
   }
 }
-
-// The inside of an opening tag, up to its closing `>`. A `>` inside Liquid (`{% if count > 0 %}`) or inside a
-// quoted attribute value doesn't end the tag.
-const TAG_BODY = String.raw`(?:${LIQUID_TAG}|${LIQUID_OUTPUT}|"[^"]*"|'[^']*'|\{(?![{%])|[^>{"'])*`;
 
 export function scanHtmlTags(
   files: SourceFile[],

@@ -42,7 +42,7 @@ In GitHub mode, saved work carries the person's name and email. When the chart s
 bun <skill>/scripts/doctor.ts --fix [--store <x>.myshopify.com] [--format-dir <folder>] [--skip <tool,...>] [--git-name "<name>"] [--git-email <email>]
 ```
 
-Pass only what the person changed or added in step 2, `--format-dir` with the folder picked when `confirm` asked about the formatter, and `--git-name` and `--git-email` with the name and email they gave (saved for every repository on this computer); everything else comes from the confirmed settings. `--store` also takes the store's admin link or its handle alone. `--skip` takes tool names from the chart's `tools` list (`gh`, `npm`, and so on) for installs they declined. Turning down the GitHub CLI (`gh`) is remembered for this theme: setup finishes without it, and you give the person a link to open each pull request on GitHub themselves. The other tools are needed. Before running it, say one line: "Setting up now. This takes a minute or two." Installs can take several minutes, up to 10, so run it with a 10-minute command timeout. If it prints `ok: false` with a `message`, it changed nothing: fix what the message says and run it again.
+Pass only what the person changed or added in step 2, `--format-dir` with the folder picked when `confirm` asked about the formatter, and `--git-name` and `--git-email` with the name and email they gave (saved for every repository on this computer); everything else comes from the confirmed settings. `--store` also takes the store's admin link or its handle alone. `--skip` takes tool names from the chart's `tools` list (`gh`, `npm`, and so on) for installs they declined. Turning down the GitHub CLI (`gh`) is remembered for this theme: setup finishes without it, and you give the person a link to open each pull request on GitHub themselves. The other tools are needed. Before running it, say one line: "Setting up now. This takes a minute or two." Tool installs and theme tooling can each allow up to 15 minutes (sequentially when npm or Shopify CLI is installed), so run `--fix` with a generous command timeout (at least 30 minutes, or without a short cap). If it prints `ok: false` with a `message`, it changed nothing: fix what the message says and run it again.
 
 It installs and updates the tools in parallel, saves the profile, and sets up the theme's formatting and checking tools and its `AGENTS.md` rules. The rules tell any agent that opens the theme without the skill how to install it on that computer. Then, in the background, it starts the sign-ins and a full Theme Check of the theme. When it finishes, send one message:
 
@@ -64,7 +64,7 @@ When they say they've signed in (or right away, if there was nothing to sign in 
 bun <skill>/scripts/doctor.ts --wait
 ```
 
-It waits for the sign-ins and the full Theme Check, then checks everything again. That can take up to 10 minutes, so run it with a 10-minute command timeout. If `ready` is `true`, send:
+It waits for the sign-ins and the full Theme Check (up to 10 minutes), then runs a final check before printing the result, so run `--wait` with at least a 12-minute command timeout. If `ready` is `true`, send:
 
 > ✅ Setup is done. [themeCheck.summary in plain words, e.g. "Shopify's checker found no problems in your theme."] Now [their request in a few words].
 

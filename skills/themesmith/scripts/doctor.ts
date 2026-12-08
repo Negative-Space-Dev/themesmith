@@ -16,7 +16,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSy
 import { dirname, join } from 'node:path'
 import { suggestProfile, type SuggestedProfile } from './lib/detect.ts'
 import { exec, startDetached } from './lib/exec.ts'
-import { onGitHub, repoNameOf } from './lib/git.ts'
+import { githubHost, onGitHub, repoNameOf } from './lib/git.ts'
 import { isJobAlive, processStamp, readJsonSafe, writeJsonAtomic } from './lib/job.ts'
 import { findRoot, globMatch, loadProfile, normalizeStore, parseProfile, PROFILE_PATH, ProfileError, type Profile } from './lib/profile.ts'
 import { arg } from './lib/run.ts'
@@ -174,11 +174,16 @@ function liveBranch(themes: { name: string; role: string }[], origin: string): s
 const protects = (profile: Profile, pattern: string) => profile.protectedBranches.some((p) => p === pattern || globMatch(p, pattern))
 
 async function accountItems(profile: Profile | null, github: boolean): Promise<{ items: Item[]; liveBranch: string | null }> {
+  const remotePromise = github ? exec(['git', 'remote', 'get-url', 'origin'], { cwd: root }) : null
+  const ghPromise =
+    github && !skippedTools().includes('gh')
+      ? remotePromise!.then((r) => exec(['gh', 'auth', 'status', '--hostname', githubHost(r.ok ? r.stdout : '')], { timeout: 30_000 }))
+      : null
   const [name, email, remote, gh, shopify] = await Promise.all([
     github ? exec(['git', 'config', 'user.name'], { cwd: root }) : null,
     github ? exec(['git', 'config', 'user.email'], { cwd: root }) : null,
-    github ? exec(['git', 'remote', 'get-url', 'origin'], { cwd: root }) : null,
-    github && !skippedTools().includes('gh') ? exec(['gh', 'auth', 'status', '--hostname', 'github.com'], { timeout: 30_000 }) : null,
+    remotePromise,
+    ghPromise,
     profile ? runShopifyJsonAsync(['theme', 'list', '--store', profile.store, '--no-input'], { cwd: root, timeout: 60_000 }) : null,
   ])
   const items: Item[] = []

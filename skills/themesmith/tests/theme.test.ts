@@ -294,15 +294,26 @@ test('after someone deletes the draft in Shopify admin, push --name puts the wor
   expect(read(themeDir(draft.id), 'sections/hero.liquid')).toBe('<h1>Sale</h1>\n')
 })
 
-test('stops a push that hangs and runs it again', () => {
+test('stops a push to an existing draft that hangs and runs it again', () => {
+  theme('start')
+  theme('push', '--name', 'Fall sale')
+  const id = draftId()
+  write(shop, 'stall', 'once\n')
+  write(folder, 'sections/hero.liquid', '<h1>Sale</h1>\n')
+  const r = themeWith({ THEMESMITH_STALL_SECONDS: '2' }, 'push')
+  expect(r.ok).toBe(true)
+  expect(read(shop, 'calls.log').match(new RegExp(`^theme push --theme ${id} `, 'gm'))).toHaveLength(2)
+  expect(read(folder, `.themesmith/jobs/shopify-theme-push-${id}.stalled.log`)).toContain('Uploading files to remote theme [97%]')
+  expect(read(themeDir(id), 'sections/hero.liquid')).toBe('<h1>Sale</h1>\n')
+}, 60_000)
+
+test('does not retry a hanging first --unpublished push, so it cannot create a second draft', () => {
   theme('start')
   write(shop, 'stall', 'once\n')
   write(folder, 'sections/hero.liquid', '<h1>Sale</h1>\n')
   const r = themeWith({ THEMESMITH_STALL_SECONDS: '2' }, 'push', '--name', 'Fall sale')
-  expect(r.ok).toBe(true)
-  expect(read(shop, 'calls.log').match(/^theme push /gm)).toHaveLength(2)
-  expect(read(folder, '.themesmith/jobs/shopify-theme-push-Fall-sale.stalled.log')).toContain('Uploading files to remote theme [97%]')
-  expect(read(themeDir(draftId()), 'sections/hero.liquid')).toBe('<h1>Sale</h1>\n')
+  expect(r.ok).toBe(false)
+  expect(read(shop, 'calls.log').match(/^theme push --unpublished /gm)).toHaveLength(1)
 }, 60_000)
 
 test('--keep-local is only for the first start, never over work that was started before', () => {

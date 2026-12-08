@@ -33,7 +33,7 @@ export function checkVideo(files: SourceFile[]): void {
       return;
     }
 
-    if (!/(?<![\w-])loading\s*=\s*(?:"lazy"|'lazy'|lazy(?![\w-]))/i.test(tag)) {
+    if (!/(?<![\w-])loading\s*=\s*(?:"lazy"|'lazy'|lazy(?=\s|>|\/?>|$))/i.test(tag)) {
       emit(
         "VID-03",
         location,

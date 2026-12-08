@@ -7,6 +7,7 @@
 // Progress is kept in .themesmith/jobs/login-<service>.json.
 import { join } from 'node:path'
 import { exec, startDetached } from './lib/exec.ts'
+import { githubHost } from './lib/git.ts'
 import { isJobAlive, processStamp, readJsonSafe, writeJsonAtomic } from './lib/job.ts'
 import { findRoot, loadProfile } from './lib/profile.ts'
 import { runShopifyJsonAsync, shopifyCommand } from './lib/shopify.ts'
@@ -30,6 +31,11 @@ const root = findRoot()
 const profile = loadProfile(root)
 const service = process.argv.includes('github') ? 'github' : 'shopify'
 const statePath = join(root, '.themesmith', 'jobs', `login-${service}.json`)
+const ghHost =
+  service === 'github'
+    ? githubHost((await exec(['git', 'remote', 'get-url', 'origin'], { cwd: root })).stdout)
+    : 'github.com'
+const escapeRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 
 const SERVICES: Record<'shopify' | 'github', Service> = {
   shopify: {
@@ -44,9 +50,9 @@ const SERVICES: Record<'shopify' | 'github', Service> = {
     code: /verification code:\s*([A-Z0-9-]+)/i,
   },
   github: {
-    signedIn: async () => (await exec(['gh', 'auth', 'status', '--hostname', 'github.com'], { timeout: 30_000 })).ok,
-    command: () => (Bun.which('gh') ? ['gh', 'auth', 'login', '--web', '--hostname', 'github.com', '--git-protocol', 'https'] : null),
-    url: /https:\/\/github\.com\/login\/device\S*/,
+    signedIn: async () => (await exec(['gh', 'auth', 'status', '--hostname', ghHost], { timeout: 30_000 })).ok,
+    command: () => (Bun.which('gh') ? ['gh', 'auth', 'login', '--web', '--hostname', ghHost, '--git-protocol', 'https'] : null),
+    url: new RegExp(`https://${escapeRegex(ghHost)}/login/device\\S*`),
     code: /one-time code:\s*([A-Z0-9-]+)/i,
   },
 }

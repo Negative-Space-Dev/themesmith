@@ -34,7 +34,12 @@ function statementsOf(file: SourceFile): Statement[] {
 }
 
 function passesObject(renderTag: string): boolean {
-  for (const [, value] of renderTag.matchAll(RENDER_OBJECT_ARGUMENT)) {
+  // Normalize literal bracket property access (`product['title']` -> `product.title`) before stripping quoted
+  // string values so `title: product['title']` and `title: 'Shop: product'` aren't mistaken for whole objects.
+  const normalized = renderTag
+    .replace(/\[['"]([a-z_][\w-]*)['"]\]/gi, ".$1")
+    .replace(/'[^']*'|"[^"]*"/g, " ");
+  for (const [, value] of normalized.matchAll(RENDER_OBJECT_ARGUMENT)) {
     const lastSegment = value.replace(/(?:\[[^\]]*\])+$/, "").split(".").pop() ?? "";
     if (OBJECT_NAME.test(lastSegment)) return true;
   }

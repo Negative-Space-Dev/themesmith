@@ -279,6 +279,32 @@ test('VID-03 accepts loading=lazy on a video iframe, quoted or not', () => {
   expect(check('video', 'sections/video.liquid')).toEqual(['VID-03 sections/video.liquid:4'])
 })
 
+test('handles bracket property access, quoted strings, expression classes, lazy prefixes, modal markers, and <!-- inside attributes', () => {
+  write(
+    'snippets/edge.liquid',
+    [
+      "{% render 'card', title: product['title'] %}",
+      "{% render 'card', title: 'Shop: product' %}",
+      "{% render 'card', item: section.settings['product'] %}",
+      '<iframe src="https://www.youtube.com/embed/a" loading=lazy.jpg></iframe>',
+      '<iframe src="https://www.youtube.com/embed/b" loading=lazy/foo></iframe>',
+      '<div data-marker="<!--">',
+      '<img src="{{ img | image_url }}">',
+      '<!-- real comment -->',
+    ].join('\n')
+  )
+  expect(check('liquid-performance', 'snippets/edge.liquid')).toEqual(['LIQUID-07 snippets/edge.liquid:3'])
+  expect(check('video', 'snippets/edge.liquid')).toEqual(['VID-03 snippets/edge.liquid:4', 'VID-03 snippets/edge.liquid:5'])
+  expect(check('images', 'snippets/edge.liquid')).toContain('IMG-01 snippets/edge.liquid:7')
+
+  write('snippets/modal-only.liquid', '<div class="newsletter-dialog"></div>\n<div role=dialog></div>\n')
+  expect(check('all', 'snippets/modal-only.liquid')).toEqual(['MODAL-01 snippets/modal-only.liquid:1', 'MODAL-02 snippets/modal-only.liquid:2'])
+
+  write('package.json', JSON.stringify({ devDependencies: { tailwindcss: '^4.0.0' } }))
+  write('src/badge.tsx', 'export const Badge = () => <span class={"w-[347px]"} />\n')
+  expect(check('tailwind', 'src/badge.tsx')).toEqual(['TW-01 src/badge.tsx:1'])
+})
+
 test('a diff with no theme source files is nothing to check, not an error', () => {
   write('templates/index.json', '{}\n')
   for (const args of [['check', 'all', 'templates/index.json'], ['detect', 'templates/index.json']]) {

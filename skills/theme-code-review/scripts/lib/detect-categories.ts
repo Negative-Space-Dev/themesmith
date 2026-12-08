@@ -18,7 +18,7 @@ const CATEGORY_SIGNALS: { id: string; pattern: RegExp }[] = [
   },
   {
     id: "modals-dialogs",
-    pattern: /<dialog\b|aria-modal|role\s*=\s*["']dialog["']|\bmodal\b|\bdrawer\b|\bpopover\b|off-?canvas/i,
+    pattern: /<dialog\b|aria-modal|(?<![\w-])role\s*=\s*(?:"dialog"|'dialog'|dialog(?=\s|>|\/>|$))|\b(?:[\w-]+[-_])?(?:modal|dialog|popover|drawer|off-?canvas)\b/i,
   },
   {
     id: "tailwind",

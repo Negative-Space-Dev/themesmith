@@ -29,15 +29,15 @@ function classTokens(value: string): string[] {
   return value.replace(LIQUID, " ").split(/\s+/).filter(Boolean);
 }
 
-// `className` and `@apply` lists. HTML `class` attributes go through `scanHtmlElements`, which sees a tag
-// written across lines whole.
+// `className`, expression-valued `class={…}` (JSX/Preact), and `@apply` lists. Directly quoted HTML `class`
+// attributes go through `scanHtmlElements`, which sees a tag written across lines whole.
 function extractLineTokens(line: string): string[] {
   const tokens: string[] = [];
 
   for (const match of line.matchAll(
-    /(?<![\w-])className\s*=\s*(?:"([^"]*)"|'([^']*)'|`([^`]*)`|\{`([^`]*)`\}|\{"([^"]*)"\}|\{'([^']*)'\})/g,
+    /(?<![\w-])(?:className\s*=\s*(?:"([^"]*)"|'([^']*)'|`([^`]*)`|\{`([^`]*)`\}|\{"([^"]*)"\}|\{'([^']*)'\})|class\s*=\s*(?:`([^`]*)`|\{`([^`]*)`\}|\{"([^"]*)"\}|\{'([^']*)'\}))/g,
   )) {
-    tokens.push(...classTokens(match[1] ?? match[2] ?? match[3] ?? match[4] ?? match[5] ?? match[6] ?? ""));
+    tokens.push(...classTokens(match.slice(1).find((v) => v !== undefined) ?? ""));
   }
 
   for (const match of line.matchAll(/@apply\s+([^;]+)/gi)) {
