@@ -1,9 +1,8 @@
 // The record a background job keeps in .themesmith/jobs: written whole, so a reader never sees half of it, and
 // tied to the process that runs the job, so a new process that got the same ID isn't taken for it.
-import { spawnSync } from 'node:child_process'
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
-import { isRunning } from './exec.ts'
+import { isRunning, processStart } from './exec.ts'
 
 export function writeJsonAtomic(path: string, data: unknown) {
   mkdirSync(dirname(path), { recursive: true })
@@ -28,27 +27,5 @@ export function readJsonSafe<T>(path: string): T | null | undefined {
   }
 }
 
-// When the process started, as the system reports it, or null where that can't be read.
-export function processStamp(pid: number): string | null {
-  if (process.platform === 'win32') return null
-  if (process.platform === 'linux') {
-    try {
-      // Field 22, starttime; the command name before it is in parentheses and may hold spaces.
-      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
-      return stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19] ?? null
-    } catch {
-      return null
-    }
-  }
-  const ps = spawnSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8' })
-  return ps.status === 0 ? ps.stdout.trim() || null : null
-}
-
-// The job's process is still the one that started it. A record without a stamp (an older one, or one a job wrote
-// itself) goes by the process ID alone.
-export function isJobAlive(pid: number, stamp?: string | null): boolean {
-  if (!isRunning(pid)) return false
-  if (!stamp) return true
-  const now = processStamp(pid)
-  return now === null || now === stamp
-}
+export const processStamp = processStart
+export const isJobAlive = isRunning

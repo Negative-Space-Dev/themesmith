@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, relative, resolve } from 'node:path'
 import { defaultBranch } from './lib/git.ts'
 import { exec } from './lib/exec.ts'
+import { writeJsonAtomic } from './lib/job.ts'
 import { globMatch } from './lib/profile.ts'
 import { locateTheme, SKILL_DIR } from './lib/run.ts'
 import { runShopifyJsonAsync } from './lib/shopify.ts'
@@ -154,8 +155,7 @@ const summary =
 
 if (record) {
   const path = join(root, '.themesmith', 'jobs', 'theme-check.json')
-  mkdirSync(dirname(path), { recursive: true })
-  writeFileSync(path, `${JSON.stringify({ done: true, finishedAt: new Date().toISOString(), summary, errors, warningCount: warnings.length }, null, 2)}\n`)
+  writeJsonAtomic(path, { done: true, finishedAt: new Date().toISOString(), summary, errors, warningCount: warnings.length })
 }
 
 for (const o of [...errors, ...warnings]) console.log(`${o.severity.padEnd(7)} ${o.file}:${o.line}  ${o.message} (${o.check})`)
