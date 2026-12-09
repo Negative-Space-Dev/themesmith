@@ -28,4 +28,7 @@ If the branch has no pull request yet, open one against the default branch with 
 - **Review**: what the code check fixed, and the findings left for the reviewer from `.themesmith/review-notes.md`, each with its rule ID and `path:line`. Findings that were already in the code before this change go under a separate "Already in the code" heading.
 - **Preview**: the branch's `preview` link from the last save, pointed at the page that shows the change (one link per page when it shows on several).
 
-Tell the person the pull request link, that any review tools set up on the repository will comment on it, and that merging it publishes the change to the live store.
+Tell the person the pull request link, that any review tools set up on the repository will comment on it, and that merging it publishes the change to the live store. Give the links as a list, each on its own line:
+
+> - **Pull request:** [the pull request link]
+> - **Preview:** [the preview link to the page that shows the change; one list item per page when it shows on several]
