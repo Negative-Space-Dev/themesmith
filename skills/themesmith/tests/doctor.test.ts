@@ -314,3 +314,19 @@ test('outside any theme, says so and points to get.ts, and --fix sets nothing up
   expect(fixed.status).toBe(1)
   expect(readdirSync(home)).toEqual(['Documents'])
 })
+
+test('needs npm only for a theme whose own tools use it', () => {
+  installShopify('5.0.1')
+  profile()
+  expect(doctor().tools.map((t: { name: string }) => t.name)).not.toContain('npm')
+  // An npm lockfile: setup installs the theme's formatter with npm.
+  write(join(theme, 'package.json'), '{"name":"theme","private":true}\n')
+  write(join(theme, 'package-lock.json'), '{"lockfileVersion":3}\n')
+  expect(doctor().tools.map((t: { name: string }) => t.name)).toContain('npm')
+})
+
+test('needs npm when a profile command runs npm or npx', () => {
+  installShopify('5.0.1')
+  profile({ build: [{ cwd: '.', run: 'npm run build' }] })
+  expect(doctor().tools.map((t: { name: string }) => t.name)).toContain('npm')
+})

@@ -157,7 +157,7 @@ export const TOOLS: ToolSpec[] = [
   {
     name: 'npm',
     label: 'npm (comes with Node.js)',
-    why: 'used by the Shopify CLI',
+    why: "runs this theme's own build tools",
     min: null,
     version: () => commandVersion(['npm', '--version']),
     install: () => systemInstall({ brew: 'node', winget: 'OpenJS.NodeJS.LTS', apt: 'nodejs npm' }, 'Install Node.js from https://nodejs.org'),

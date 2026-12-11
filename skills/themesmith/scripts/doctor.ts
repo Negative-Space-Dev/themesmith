@@ -99,6 +99,14 @@ function skippedTools(): ToolName[] {
 const neededTools = (github: boolean): ToolName[] =>
   (['bun', ...(github ? (['git', 'gh'] as const) : []), 'npm', 'shopify', 'theme-check'] as ToolName[]).filter((t) => !skippedTools().includes(t))
 
+// npm runs only for a theme whose own tools use it: an npm lockfile, or a command that runs npm or npx. The
+// Shopify CLI doesn't need it: it runs on Bun, from Bun's install. When setup-tools couldn't look, npm stays needed.
+function usesNpm(profile: Profile | null, suggested: SuggestedProfile | null, tooling: Tooling | Error): boolean {
+  if (tooling instanceof Error || tooling.packageManager === 'npm') return true
+  const commands = profile ? [...profile.dev, ...profile.build, ...profile.format, ...profile.checks] : [...(suggested?.dev ?? []), ...(suggested?.build ?? [])]
+  return commands.some((c) => /(^|[\s;&|(])np[mx]\s/.test(c.run))
+}
+
 const LIQUID_PLUGIN = '@shopify/prettier-plugin-liquid'
 
 // Profile commands that won't work as written: the Shopify CLI must run through the wrapper (on Bun), Shopify CLI
@@ -120,6 +128,7 @@ function commandFixes(profile: Profile, liquidReady: boolean | null = null): { p
 
 type Tooling = {
   packageDir: string
+  packageManager: 'bun' | 'npm' | 'pnpm' | 'yarn'
   packageDirOptions: string[]
   missingPackages: string[]
   installed: boolean
@@ -269,13 +278,14 @@ function confirmText(s: SuggestedProfile | null, formatDirs: string[]): string {
 async function inspect(formatDir: string | null = null) {
   const profile = readProfile()
   const github = await githubTheme(profile)
-  const [tools, tooling, { items: accounts, liveBranch: live }, suggested, newer] = await Promise.all([
+  const [allTools, tooling, { items: accounts, liveBranch: live }, suggested, newer] = await Promise.all([
     checkTools(neededTools(github)),
     setupTools(false, formatDir).catch((e: Error) => e),
     accountItems(profile, github),
     profile ? null : suggestProfile(root),
     checkForUpdate(),
   ])
+  const tools = usesNpm(profile, suggested, tooling) ? allTools : allTools.filter((t) => t.name !== 'npm')
   const theme = themeItems(profile, tooling)
   const ready = tools.every((t) => t.state === 'ok') && [...theme, ...accounts].every((i) => i.status === 'ok')
   const chart = [toolChart(tools), itemChart('This theme', theme), ...(accounts.length ? [itemChart('Accounts', accounts)] : [])].join('\n\n')
