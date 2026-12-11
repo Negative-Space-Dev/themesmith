@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, statSync } from 'node:fs'
 import { join, posix } from 'node:path'
-import { exec } from './exec.ts'
+import { exec, findProgram } from './exec.ts'
 import { globMatch, type Command } from './profile.ts'
 
 type Download = { ok: true } | { ok: false; message: string }
@@ -20,12 +20,22 @@ async function download(root: string, path: string): Promise<Download> {
   // Never stop to ask for a password: nobody sees the question.
   const ssh = process.env.GIT_SSH_COMMAND ?? (spawnSync('git', ['config', 'core.sshCommand'], { cwd: root, encoding: 'utf8' }).stdout.trim() || 'ssh')
   const env = { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never', GIT_SSH_COMMAND: `${ssh} -o BatchMode=yes` }
-  const attempt = (...config: string[]) => exec(['git', ...config, 'submodule', 'update', '--init', '--', path], { cwd: root, env, timeout: 300_000 })
+  const attempt = (config: string[], extraEnv?: Record<string, string>) =>
+    exec(['git', ...config, 'submodule', 'update', '--init', '--', path], { cwd: root, env: { ...env, ...extraEnv }, timeout: 300_000 })
 
-  const first = await attempt()
+  const first = await attempt([])
   if (first.ok) return { ok: true }
   const viaHttps = /github\.com[:/]/.test(first.out)
-    ? await attempt('-c', 'url.https://github.com/.insteadOf=git@github.com:', '-c', 'url.https://github.com/.insteadOf=ssh://git@github.com/', '-c', 'credential.helper=', '-c', 'credential.https://github.com.helper=', '-c', 'credential.helper=!gh auth git-credential')
+    ? await attempt(
+        [
+          '-c', 'url.https://github.com/.insteadOf=git@github.com:',
+          '-c', 'url.https://github.com/.insteadOf=ssh://git@github.com/',
+          '-c', 'credential.helper=',
+          '-c', 'credential.https://github.com.helper=',
+          '-c', 'credential.helper=!"$THEMESMITH_GH" auth git-credential',
+        ],
+        { THEMESMITH_GH: (findProgram('gh') ?? 'gh').replaceAll('\\', '/') }
+      )
     : null
   if (viaHttps?.ok) return { ok: true }
 
