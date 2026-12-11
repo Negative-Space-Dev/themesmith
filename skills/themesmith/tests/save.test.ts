@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { addGitlink, bunCommand, installFakeShopify, pathWith, removeDir, windows } from './helpers.ts'
+import { addGitlink, bunCommand, installCommand, installFakeShopify, pathWith, removeDir, windows } from './helpers.ts'
 
 const SKILL_DIR = resolve(import.meta.dir, '..')
 const DEV_TAG = '<script src="http://127.0.0.1:5173/main.ts"></script>\n'
@@ -479,6 +479,38 @@ test.each(['cart', './cart/', 'cart/app', ...(windows ? ['.\\cart', 'cart\\app']
   expect(builds[0]).toContain('no access to the')
   expect(git(remote, 'show', 'hero-text:sections/hero.liquid')).toBe('<h1>New</h1>')
   expect(git(remote, 'ls-tree', 'hero-text', 'cart')).toContain('160000 commit')
+})
+
+// Someone with no SSH key whose GitHub sign-in Git can't use (the GitHub CLI wasn't on the agent's PATH): Git's
+// errors say nothing about access, so GitHub is asked. The proxy keeps Git's HTTPS try off the network.
+test.each([
+  ['skips the build', true],
+  ['still stops', false],
+])('a GitHub submodule Git cannot download: GitHub answering "Not Found" %s', (_, notFound) => {
+  addSubmodule('git@github.com:acme/cart.git')
+  addCartBuild('cart')
+  installCommand(
+    join(dir, 'bin'),
+    'gh',
+    `const a = process.argv.slice(2).join(' ')
+if (a.startsWith('api ') && a.endsWith('repos/acme/cart')) { if (${notFound}) { console.error('gh: Not Found (HTTP 404)'); process.exit(1) } process.exit(0) }
+process.exit(1)
+`
+  )
+  writeFileSync(join(repo, 'sections/hero.liquid'), '<h1>New</h1>\n')
+  process.env.HTTPS_PROXY = 'http://127.0.0.1:9'
+  try {
+    const { code, result } = saveWithSsh('git@github.com: Permission denied (publickey).')
+    if (notFound) {
+      expect(code).toBe(0)
+      expect(result.steps.find((s) => s.step === 'build')?.detail).toContain('no access to the cart submodule')
+    } else {
+      expect(code).not.toBe(0)
+      expect(JSON.stringify(result.steps)).toContain('Could not download the cart submodule')
+    }
+  } finally {
+    delete process.env.HTTPS_PROXY
+  }
 })
 
 test.each(['Permission denied (publickey).', 'ssh: Could not resolve hostname example.com', "ERROR: Repository not found. The organization has enabled SAML SSO."])('stops when it cannot tell whether the person has access: %s', (answer) => {

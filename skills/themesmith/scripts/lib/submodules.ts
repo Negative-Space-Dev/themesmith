@@ -5,7 +5,8 @@
 import { spawnSync } from 'node:child_process'
 import { existsSync, readdirSync } from 'node:fs'
 import { join, posix } from 'node:path'
-import { exec } from './exec.ts'
+import { exec, findProgram } from './exec.ts'
+import { parseRepo } from './git.ts'
 import type { Command } from './profile.ts'
 
 type Access = { state: 'downloaded' } | { state: 'denied' } | { state: 'failed'; message: string }
@@ -27,6 +28,24 @@ function missingSubmodules(root: string): string[] {
   return paths.filter((path) => isEmpty(join(root, path)))
 }
 
+// The submodule's repository, as .gitmodules names it.
+function submoduleRepo(root: string, path: string): { host: string; repo: string } | null {
+  const names = spawnSync('git', ['config', '-z', '--file', '.gitmodules', '--get-regexp', '^submodule\\..*\\.path$'], { cwd: root, encoding: 'utf8' })
+  const entry = names.stdout.split('\0').find((e) => e.slice(e.indexOf('\n') + 1) === path)
+  if (!entry) return null
+  const name = entry.slice(0, entry.indexOf('\n')).replace(/^submodule\./, '').replace(/\.path$/, '')
+  const url = spawnSync('git', ['config', '--file', '.gitmodules', `submodule.${name}.url`], { cwd: root, encoding: 'utf8' }).stdout.trim()
+  return url ? parseRepo(url) : null
+}
+
+// GitHub's own answer: "Not Found" to an account that can't see a private repository. Git's messages for the
+// same thing vary with how it signed in, and a sign-in that never happened reads like no access at all.
+async function githubSaysNoAccess(gh: string | null, repo: { host: string; repo: string } | null): Promise<boolean> {
+  if (!gh || !repo) return false
+  const r = await exec([gh, 'api', '--hostname', repo.host, '--silent', `repos/${repo.repo}`], { timeout: 30_000 })
+  return !r.ok && /\(HTTP 404\)/.test(r.out)
+}
+
 async function download(root: string, path: string): Promise<Access> {
   // Never stop to ask for a password: nobody sees the question.
   const ssh = process.env.GIT_SSH_COMMAND ?? (spawnSync('git', ['config', 'core.sshCommand'], { cwd: root, encoding: 'utf8' }).stdout.trim() || 'ssh')
@@ -35,16 +54,20 @@ async function download(root: string, path: string): Promise<Access> {
 
   const first = await attempt()
   if (first.ok) return { state: 'downloaded' }
-  // Someone signed in to GitHub may have no SSH key, so the GitHub CLI's sign-in is tried too.
+  // Someone signed in to GitHub may have no SSH key, so the GitHub CLI's sign-in is tried too. By its full path:
+  // an agent started before the GitHub CLI was installed doesn't have it on its PATH.
+  const gh = findProgram('gh')
   const github = /github\.com[:/]/.test(first.out)
+  const helper = `!"${(gh ?? 'gh').replace(/\\/g, '/')}" auth git-credential`
   const second = github
-    ? await attempt('-c', 'url.https://github.com/.insteadOf=git@github.com:', '-c', 'url.https://github.com/.insteadOf=ssh://git@github.com/', '-c', 'credential.helper=', '-c', 'credential.https://github.com.helper=', '-c', 'credential.helper=!gh auth git-credential')
+    ? await attempt('-c', 'url.https://github.com/.insteadOf=git@github.com:', '-c', 'url.https://github.com/.insteadOf=ssh://git@github.com/', '-c', 'credential.helper=', '-c', 'credential.https://github.com.helper=', '-c', `credential.helper=${helper}`)
     : null
   if (second?.ok) return { state: 'downloaded' }
 
   await exec(['git', 'submodule', 'deinit', '-f', '--', path], { cwd: root })
   const out = [first.out, second?.out].filter(Boolean).join('\n')
   if (DENIED.test(out) && !SIGN_ON.test(out)) return { state: 'denied' }
+  if (await githubSaysNoAccess(gh, submoduleRepo(root, path))) return { state: 'denied' }
   return { state: 'failed', message: `Could not download the ${path} submodule, or tell whether this person has access to it:\n${out.split('\n').slice(-15).join('\n')}` }
 }
 
