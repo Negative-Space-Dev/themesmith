@@ -315,6 +315,18 @@ test('outside any theme, says so and points to get.ts, and --fix sets nothing up
   expect(readdirSync(home)).toEqual(['Documents'])
 })
 
+// Some people keep their settings files in a Git repository at the top of their home folder, and get.ts downloads
+// themes into it.
+test('a Git repository without theme files is not a theme, even a home folder holding a downloaded theme', () => {
+  const home = join(dir, 'dotfiles-home')
+  write(join(home, '.bashrc'), 'export A=1\n')
+  write(join(home, 'config/settings.json'), '{}\n')
+  write(join(home, 'Shopify/storefront/layout/theme.liquid'), '{{ content_for_layout }}\n')
+  expect(spawnSync('git', ['init', '-q'], { cwd: home }).status).toBe(0)
+  const check = spawnSync(process.execPath, [DOCTOR], { cwd: home, encoding: 'utf8', env: doctorEnv({ HOME: home, USERPROFILE: home }) })
+  expect([check.status, JSON.parse(check.stdout)]).toMatchObject([0, { ready: false, inTheme: false }])
+})
+
 test('needs npm only for a theme whose own tools use it', () => {
   installShopify('5.0.1')
   profile()

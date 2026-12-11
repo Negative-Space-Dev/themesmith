@@ -180,7 +180,10 @@ if (!pushed.ok) {
     'push',
     forceWithLease && /stale info|rejected/.test(pushed.out)
       ? `Someone pushed to "${branch}" after this save fetched it, so nothing was replaced. Save again to see their changes.`
-      : pushed.out
+      : // Git never asks for a password here (GIT_ENV): a missing or expired GitHub sign-in fails right away.
+        /could not read Username|terminal prompts disabled|Authentication failed|Permission denied|403/i.test(pushed.out)
+        ? `GitHub didn't accept this computer's sign-in, so nothing was pushed. Run \`bun login.ts github\`, then save again. Git said: ${pushed.out}`
+        : pushed.out
   )
 }
 run.ok('push', dropped.length ? `origin/${branch}, replacing ${dropped.length} commit(s) that were only on GitHub: ${dropped.join('; ')}` : `origin/${branch}`)

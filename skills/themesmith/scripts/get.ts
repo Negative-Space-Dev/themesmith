@@ -61,10 +61,12 @@ if (signIn.status !== 'ok') print({ ok: false, ...tools, message: `The GitHub si
 
 // 3. Which repository, when the person didn't say.
 if (!target) {
-  const r = await exec([gh, 'api', '--hostname', host, '--paginate', '--slurp', 'user/repos?affiliation=owner,collaborator,organization_member&sort=pushed&per_page=100'], { timeout: 60_000 })
+  // The query as fields, not in the path: an `&` in an argument splits the command on Windows wherever cmd.exe reads it.
+  const query = ['affiliation=owner,collaborator,organization_member', 'sort=pushed', 'per_page=100'].flatMap((f) => ['-f', f])
+  const r = await exec([gh, 'api', '--hostname', host, '-X', 'GET', '--paginate', '--slurp', 'user/repos', ...query], { timeout: 60_000 })
   if (!r.ok) print({ ok: false, ...tools, message: `GitHub didn't list your repositories: ${r.out.split('\n').slice(-3).join(' ')}` })
-  const pages = JSON.parse(r.stdout) as { full_name: string; pushed_at: string; description: string | null }[][]
-  const repos = pages.flat().map((p) => ({ repo: p.full_name, lastChanged: p.pushed_at.slice(0, 10), ...(p.description ? { description: p.description } : {}) }))
+  const pages = JSON.parse(r.stdout) as { full_name: string; pushed_at: string | null; description: string | null }[][]
+  const repos = pages.flat().map((p) => ({ repo: p.full_name, ...(p.pushed_at ? { lastChanged: p.pushed_at.slice(0, 10) } : {}), ...(p.description ? { description: p.description } : {}) }))
   print({ ok: true, ...tools, repos: repos.slice(0, 30), total: repos.length })
 }
 
@@ -73,7 +75,8 @@ const { repo } = target!
 const folder = resolve(arg('--dir') ?? join(homedir(), 'Shopify', repo.split('/')[1]))
 if (existsSync(folder) && readdirSync(folder).length > 0) {
   const origin = await exec(['git', 'remote', 'get-url', 'origin'], { cwd: folder, env: GIT_ENV })
-  const same = origin.ok && parseRepo(origin.stdout)?.repo.toLowerCase() === repo.toLowerCase()
+  const there = origin.ok ? parseRepo(origin.stdout) : null
+  const same = there?.host.toLowerCase() === host.toLowerCase() && there.repo.toLowerCase() === repo.toLowerCase()
   if (same) print({ ok: true, ...tools, folder, repo, alreadyThere: true })
   print({ ok: false, ...tools, message: `${folder} already has other files in it. Pick another folder with --dir.` })
 }

@@ -26,8 +26,8 @@ const a = process.argv.slice(2)
 const line = a.join(' ')
 if (line === '--version') { console.log('gh version 2.60.0 (2025-01-01)'); process.exit(0) }
 if (line.startsWith('auth status') || line.startsWith('auth setup-git')) process.exit(0)
-if (a[0] === 'api') {
-  console.log(JSON.stringify([[{ full_name: 'acme/storefront', pushed_at: '2026-12-01T10:00:00Z', description: 'Our theme' }], [{ full_name: 'acme/tools', pushed_at: '2026-11-01T10:00:00Z', description: null }]]))
+if (a[0] === 'api' && line.includes('user/repos -f affiliation=owner,collaborator,organization_member -f sort=pushed -f per_page=100')) {
+  console.log(JSON.stringify([[{ full_name: 'acme/storefront', pushed_at: '2026-12-01T10:00:00Z', description: 'Our theme' }], [{ full_name: 'acme/tools', pushed_at: '2026-11-01T10:00:00Z', description: null }, { full_name: 'acme/empty', pushed_at: null, description: null }]]))
   process.exit(0)
 }
 if (a[0] === 'repo' && a[1] === 'clone') {
@@ -67,8 +67,10 @@ test('without a repository, lists the ones the person can open, most recently ch
     repos: [
       { repo: 'acme/storefront', lastChanged: '2026-12-01', description: 'Our theme' },
       { repo: 'acme/tools', lastChanged: '2026-11-01' },
+      // Never pushed to: GitHub has no date for it.
+      { repo: 'acme/empty' },
     ],
-    total: 2,
+    total: 3,
   })
 })
 

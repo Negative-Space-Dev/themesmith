@@ -13,7 +13,8 @@
 //   bun doctor.ts --skip-update   stops offering the newest version
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { homedir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
 import { suggestProfile, type SuggestedProfile } from './lib/detect.ts'
 import { exec, findProgram, startDetached } from './lib/exec.ts'
 import { githubHost, onGitHub, repoNameOf } from './lib/git.ts'
@@ -28,16 +29,13 @@ import { checkForUpdate, currentVersion, skipUpdate, update } from './lib/versio
 type Item = { name: string; label: string; status: 'ok' | 'missing'; detail?: string; needs: 'setup' | 'sign in' | 'you' }
 
 const SCRIPTS = import.meta.dir
-// `inTheme` false: no profile, no Git repository, and no theme files here, such as the home folder on a computer
-// that doesn't have the theme yet. Setting that folder up as a theme would be wrong: get.ts downloads the theme.
-const { root, inTheme } = await (async () => {
+// The theme's folder: its profile's, else the Git repository's, else this one.
+const { root, profiled } = await (async () => {
   try {
-    return { root: findRoot(), inTheme: true }
+    return { root: findRoot(), profiled: true }
   } catch {
     const git = await exec(['git', 'rev-parse', '--show-toplevel'], { timeout: 10_000 })
-    if (git.ok) return { root: git.stdout.trim(), inTheme: true }
-    const here = process.cwd()
-    return { root: here, inTheme: ['layout', 'sections', 'snippets', 'templates', 'config', 'shopify.theme.toml'].some((f) => existsSync(join(here, f))) }
+    return { root: git.ok ? git.stdout.trim() : process.cwd(), profiled: false }
   }
 })()
 const NOT_A_THEME = `This folder isn't a Shopify theme. Download the theme with get.ts, then work in its folder.`
@@ -66,6 +64,14 @@ function themeSubfolder(): string | null {
   const candidates = dirs('').flatMap((d) => [d, ...dirs(d)])
   return candidates.find((d) => existsSync(join(root, d, 'layout', 'theme.liquid'))) ?? null
 }
+
+// `inTheme` false: no profile and no theme files, such as the home folder (a Git repository of settings files,
+// even) on a computer that doesn't have the theme yet. Setting that folder up as a theme would be wrong: get.ts
+// downloads the theme. The home folder's subfolders aren't searched: the downloaded theme is one of them.
+const inTheme =
+  profiled ||
+  ['layout', 'sections', 'snippets', 'templates', 'shopify.theme.toml'].some((f) => existsSync(join(root, f))) ||
+  (resolve(root) !== resolve(homedir()) && themeSubfolder() !== null)
 
 function readProfile(): Profile | null {
   try {

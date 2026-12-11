@@ -64,24 +64,35 @@ const GH_OS: Record<Platform, string> = { mac: 'macOS', linux: 'linux', windows:
 // never the too-old version some Linux package lists have. The archive must match the release's checksum. Every
 // supported system's `tar` unpacks both the .tar.gz and the .zip archives.
 async function downloadGh(): Promise<ExecResult> {
-  const fail = (message: string): ExecResult => ({ ok: false, code: 1, stdout: '', stderr: message, out: message })
+  try {
+    return await downloadGhOnce()
+  } catch (e) {
+    return ghFail(`The GitHub CLI download failed: ${e instanceof Error ? e.message : String(e)}`)
+  }
+}
+
+const ghFail = (message: string): ExecResult => ({ ok: false, code: 1, stdout: '', stderr: message, out: message })
+
+async function downloadGhOnce(): Promise<ExecResult> {
+  // Offline, or a connection that stalls: an error, never a wait without end.
+  const get = (url: string, init?: RequestInit) => fetch(url, { ...init, signal: AbortSignal.timeout(5 * 60_000) })
   const arch = GH_ARCH[process.arch]
-  if (!arch) return fail(`There is no GitHub CLI download for this computer's processor (${process.arch}).`)
-  const release = await fetch('https://api.github.com/repos/cli/cli/releases/latest', { headers: { accept: 'application/vnd.github+json' } })
-  if (!release.ok) return fail(`GitHub didn't list the GitHub CLI's latest release (HTTP ${release.status}).`)
+  if (!arch) return ghFail(`There is no GitHub CLI download for this computer's processor (${process.arch}).`)
+  const release = await get('https://api.github.com/repos/cli/cli/releases/latest', { headers: { accept: 'application/vnd.github+json' } })
+  if (!release.ok) return ghFail(`GitHub didn't list the GitHub CLI's latest release (HTTP ${release.status}).`)
   const assets = ((await release.json()) as { assets: { name: string; browser_download_url: string }[] }).assets
   const suffix = `_${GH_OS[platform]}_${arch}${platform === 'linux' ? '.tar.gz' : '.zip'}`
   const archive = assets.find((a) => a.name.endsWith(suffix))
   const sums = assets.find((a) => a.name.endsWith('_checksums.txt'))
-  if (!archive || !sums) return fail(`The GitHub CLI's latest release has no ${suffix} download.`)
+  if (!archive || !sums) return ghFail(`The GitHub CLI's latest release has no ${suffix} download.`)
   const [bytes, sumsText] = await Promise.all([
-    fetch(archive.browser_download_url).then((r) => (r.ok ? r.arrayBuffer() : null)),
-    fetch(sums.browser_download_url).then((r) => (r.ok ? r.text() : null)),
+    get(archive.browser_download_url).then((r) => (r.ok ? r.arrayBuffer() : null)),
+    get(sums.browser_download_url).then((r) => (r.ok ? r.text() : null)),
   ])
-  if (!bytes || !sumsText) return fail('The GitHub CLI download failed.')
+  if (!bytes || !sumsText) return ghFail('The GitHub CLI download failed.')
   const expected = sumsText.split('\n').find((l) => l.trim().endsWith(` ${archive.name}`))?.split(/\s+/)[0]
   const actual = createHash('sha256').update(new Uint8Array(bytes)).digest('hex')
-  if (!expected || expected !== actual) return fail(`The GitHub CLI download didn't match its checksum, so it wasn't installed.`)
+  if (!expected || expected !== actual) return ghFail(`The GitHub CLI download didn't match its checksum, so it wasn't installed.`)
   const work = mkdtempSync(join(tmpdir(), 'themesmith-gh-'))
   try {
     const file = join(work, archive.name)
@@ -89,10 +100,12 @@ async function downloadGh(): Promise<ExecResult> {
     const unpacked = await exec(['tar', '-xf', file, '-C', work], { timeout: 120_000 })
     if (!unpacked.ok) return unpacked
     const name = platform === 'windows' ? 'gh.exe' : 'gh'
-    const folder = readdirSync(work, { withFileTypes: true }).find((e) => e.isDirectory() && existsSync(join(work, e.name, 'bin', name)))
-    if (!folder) return fail('The GitHub CLI download had no program in it.')
+    // Windows' archive holds bin/gh.exe at its top; the others hold it in a folder named for the release.
+    const folders = readdirSync(work, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => join(work, e.name))
+    const source = [work, ...folders].map((f) => join(f, 'bin', name)).find((p) => existsSync(p))
+    if (!source) return ghFail('The GitHub CLI download had no program in it.')
     const target = join(dirname(process.execPath), name)
-    copyFileSync(join(work, folder.name, 'bin', name), target)
+    copyFileSync(source, target)
     chmodSync(target, 0o755)
     return { ok: true, code: 0, stdout: target, stderr: '', out: target }
   } finally {
@@ -238,7 +251,7 @@ export async function installTools(names: ToolName[]): Promise<InstallOutcome[]>
         const tooOld = r.ok && version !== null && !ok
         const failure = tooOld
           ? { detail: `${spec.label} ${version} was installed, but themesmith needs ${spec.exact ? '' : 'at least '}${spec.min}.`, ...(fallback ? { manual: fallback } : {}) }
-          : { detail: r.out.split('\n').slice(-8).join('\n') }
+          : { detail: r.out.split('\n').slice(-8).join('\n'), ...(fallback ? { manual: fallback } : {}) }
         outcomes.push({ name: spec.name, label: spec.label, ok, version, ...(ok ? {} : failure) })
       }
     })
