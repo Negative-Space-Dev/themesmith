@@ -13,9 +13,10 @@
 //   bun doctor.ts --skip-update   stops offering the newest version
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { suggestProfile, type SuggestedProfile } from './lib/detect.ts'
-import { exec, startDetached } from './lib/exec.ts'
+import { exec, findProgram, startDetached } from './lib/exec.ts'
 import { githubHost, onGitHub, repoNameOf } from './lib/git.ts'
 import { isJobAlive, processStamp, readJsonSafe, writeJsonAtomic } from './lib/job.ts'
 import { findRoot, globMatch, loadProfile, normalizeStore, parseProfile, PROFILE_PATH, ProfileError, type Profile } from './lib/profile.ts'
@@ -28,14 +29,16 @@ import { checkForUpdate, currentVersion, skipUpdate, update } from './lib/versio
 type Item = { name: string; label: string; status: 'ok' | 'missing'; detail?: string; needs: 'setup' | 'sign in' | 'you' }
 
 const SCRIPTS = import.meta.dir
-const root = await (async () => {
+// The theme's folder: its profile's, else the Git repository's, else this one.
+const { root, profiled } = await (async () => {
   try {
-    return findRoot()
+    return { root: findRoot(), profiled: true }
   } catch {
     const git = await exec(['git', 'rev-parse', '--show-toplevel'], { timeout: 10_000 })
-    return git.ok ? git.stdout.trim() : process.cwd()
+    return { root: git.ok ? git.stdout.trim() : process.cwd(), profiled: false }
   }
 })()
+const NOT_A_THEME = `This folder isn't a Shopify theme. Download the theme with get.ts, then work in its folder.`
 const jobs = join(root, '.themesmith', 'jobs')
 const themeCheckJob = join(jobs, 'theme-check.json')
 
@@ -61,6 +64,24 @@ function themeSubfolder(): string | null {
   const candidates = dirs('').flatMap((d) => [d, ...dirs(d)])
   return candidates.find((d) => existsSync(join(root, d, 'layout', 'theme.liquid'))) ?? null
 }
+
+// `inTheme` false: no profile and no theme files, such as the home folder (a Git repository of settings files,
+// even) on a computer that doesn't have the theme yet. Setting that folder up as a theme would be wrong: get.ts
+// downloads the theme. The home folder's subfolders aren't searched: the downloaded theme is one of them.
+// The same folder on disk, however it's spelled: macOS's /var is /private/var, and Windows has short names
+// (RUNNER~1) and any letter case.
+function sameFolder(a: string, b: string): boolean {
+  try {
+    const [x, y] = [statSync(a), statSync(b)]
+    return x.dev === y.dev && x.ino === y.ino
+  } catch {
+    return false
+  }
+}
+const inTheme =
+  profiled ||
+  ['layout', 'sections', 'snippets', 'templates', 'shopify.theme.toml'].some((f) => existsSync(join(root, f))) ||
+  (!sameFolder(root, homedir()) && themeSubfolder() !== null)
 
 function readProfile(): Profile | null {
   try {
@@ -94,6 +115,14 @@ function skippedTools(): ToolName[] {
 const neededTools = (github: boolean): ToolName[] =>
   (['bun', ...(github ? (['git', 'gh'] as const) : []), 'npm', 'shopify', 'theme-check'] as ToolName[]).filter((t) => !skippedTools().includes(t))
 
+// npm runs only for a theme whose own tools use it: an npm lockfile, or a command that runs npm or npx. The
+// Shopify CLI doesn't need it: it runs on Bun, from Bun's install. When setup-tools couldn't look, npm stays needed.
+function usesNpm(profile: Profile | null, suggested: SuggestedProfile | null, tooling: Tooling | Error): boolean {
+  if (tooling instanceof Error || tooling.packageManager === 'npm') return true
+  const commands = profile ? [...profile.dev, ...profile.build, ...profile.format, ...profile.checks] : [...(suggested?.dev ?? []), ...(suggested?.build ?? [])]
+  return commands.some((c) => /(^|[\s;&|(])np[mx]\s/.test(c.run))
+}
+
 const LIQUID_PLUGIN = '@shopify/prettier-plugin-liquid'
 
 // Profile commands that won't work as written: the Shopify CLI must run through the wrapper (on Bun), Shopify CLI
@@ -115,6 +144,7 @@ function commandFixes(profile: Profile, liquidReady: boolean | null = null): { p
 
 type Tooling = {
   packageDir: string
+  packageManager: 'bun' | 'npm' | 'pnpm' | 'yarn'
   packageDirOptions: string[]
   missingPackages: string[]
   installed: boolean
@@ -177,7 +207,7 @@ async function accountItems(profile: Profile | null, github: boolean): Promise<{
   const remotePromise = github ? exec(['git', 'remote', 'get-url', 'origin'], { cwd: root }) : null
   const ghPromise =
     github && !skippedTools().includes('gh')
-      ? remotePromise!.then((r) => exec(['gh', 'auth', 'status', '--hostname', githubHost(r.ok ? r.stdout : '')], { timeout: 30_000 }))
+      ? remotePromise!.then((r) => exec([findProgram('gh') ?? 'gh', 'auth', 'status', '--hostname', githubHost(r.ok ? r.stdout : '')], { timeout: 30_000 }))
       : null
   const [name, email, remote, gh, shopify] = await Promise.all([
     github ? exec(['git', 'config', 'user.name'], { cwd: root }) : null,
@@ -264,13 +294,14 @@ function confirmText(s: SuggestedProfile | null, formatDirs: string[]): string {
 async function inspect(formatDir: string | null = null) {
   const profile = readProfile()
   const github = await githubTheme(profile)
-  const [tools, tooling, { items: accounts, liveBranch: live }, suggested, newer] = await Promise.all([
+  const [allTools, tooling, { items: accounts, liveBranch: live }, suggested, newer] = await Promise.all([
     checkTools(neededTools(github)),
     setupTools(false, formatDir).catch((e: Error) => e),
     accountItems(profile, github),
     profile ? null : suggestProfile(root),
     checkForUpdate(),
   ])
+  const tools = usesNpm(profile, suggested, tooling) ? allTools : allTools.filter((t) => t.name !== 'npm')
   const theme = themeItems(profile, tooling)
   const ready = tools.every((t) => t.state === 'ok') && [...theme, ...accounts].every((i) => i.status === 'ok')
   const chart = [toolChart(tools), itemChart('This theme', theme), ...(accounts.length ? [itemChart('Accounts', accounts)] : [])].join('\n\n')
@@ -457,6 +488,10 @@ if (process.argv.includes('--update')) {
   process.exitCode = r.ok ? 0 : 1
 } else if (process.argv.includes('--skip-update')) {
   console.log(JSON.stringify(skipUpdate()))
+} else if (!inTheme && !process.argv.includes('--wait')) {
+  const newer = await checkForUpdate()
+  console.log(JSON.stringify({ platform, version: currentVersion(), ...(newer ? { update: newer } : {}), ready: false, inTheme: false, message: NOT_A_THEME }, null, 2))
+  process.exitCode = process.argv.includes('--fix') ? 1 : 0
 } else if (process.argv.includes('--fix')) {
   // A --store or --mode the profile can't take is the person's to correct, not a crash.
   const r = await fix().catch((error: unknown) => {

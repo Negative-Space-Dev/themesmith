@@ -302,3 +302,43 @@ test.skipIf(Bun.which('bun', { PATH: gitDir }) !== null)('sets up a new theme wi
   const saved = JSON.parse(readFileSync(join(theme, '.agents/themesmith.json'), 'utf8'))
   expect(saved.format[0].run).toStartWith('bun x prettier')
 }, 120_000)
+
+test('outside any theme, says so and points to get.ts, and --fix sets nothing up there', () => {
+  const home = join(dir, 'not-a-theme')
+  write(join(home, 'Documents/notes.txt'), 'notes\n')
+  const run = (args: string[]) => spawnSync(process.execPath, [DOCTOR, ...args], { cwd: home, encoding: 'utf8', env: doctorEnv() })
+  const check = run([])
+  expect([check.status, JSON.parse(check.stdout)]).toMatchObject([0, { ready: false, inTheme: false }])
+  expect(JSON.parse(check.stdout).message).toContain('get.ts')
+  const fixed = run(['--fix', '--store', 'example.myshopify.com'])
+  expect(fixed.status).toBe(1)
+  expect(readdirSync(home)).toEqual(['Documents'])
+})
+
+// Some people keep their settings files in a Git repository at the top of their home folder, and get.ts downloads
+// themes into it.
+test('a Git repository without theme files is not a theme, even a home folder holding a downloaded theme', () => {
+  const home = join(dir, 'dotfiles-home')
+  write(join(home, '.bashrc'), 'export A=1\n')
+  write(join(home, 'config/settings.json'), '{}\n')
+  write(join(home, 'Shopify/storefront/layout/theme.liquid'), '{{ content_for_layout }}\n')
+  expect(spawnSync('git', ['init', '-q'], { cwd: home }).status).toBe(0)
+  const check = spawnSync(process.execPath, [DOCTOR], { cwd: home, encoding: 'utf8', env: doctorEnv({ HOME: home, USERPROFILE: home }) })
+  expect([check.status, JSON.parse(check.stdout)]).toMatchObject([0, { ready: false, inTheme: false }])
+})
+
+test('needs npm only for a theme whose own tools use it', () => {
+  installShopify('5.0.1')
+  profile()
+  expect(doctor().tools.map((t: { name: string }) => t.name)).not.toContain('npm')
+  // An npm lockfile: setup installs the theme's formatter with npm.
+  write(join(theme, 'package.json'), '{"name":"theme","private":true}\n')
+  write(join(theme, 'package-lock.json'), '{"lockfileVersion":3}\n')
+  expect(doctor().tools.map((t: { name: string }) => t.name)).toContain('npm')
+})
+
+test('needs npm when a profile command runs npm or npx', () => {
+  installShopify('5.0.1')
+  profile({ build: [{ cwd: '.', run: 'npm run build' }] })
+  expect(doctor().tools.map((t: { name: string }) => t.name)).toContain('npm')
+})

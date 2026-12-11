@@ -1,8 +1,10 @@
 // The programs theme work needs on this computer: how to tell which version is installed, the oldest version
 // that works, and how to install or update each one without the person typing commands.
-import { existsSync, readFileSync } from 'node:fs'
-import { join } from 'node:path'
-import { exec, sh } from './exec.ts'
+import { createHash } from 'node:crypto'
+import { accessSync, chmodSync, constants, copyFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { exec, findProgram, sh, type ExecResult } from './exec.ts'
 import { SKILL_DIR } from './run.ts'
 import { MIN_MAJOR, SHOPIFY_INSTALL, shopifyCommand } from './shopify.ts'
 
@@ -11,9 +13,10 @@ export const platform: Platform = process.platform === 'darwin' ? 'mac' : proces
 
 // One package manager installs one thing at a time (brew, winget and apt each hold a lock), so installs in the
 // same queue run in order and the queues run side by side.
-type Queue = 'bun' | 'bun-skill' | 'brew' | 'winget' | 'apt'
+type Queue = 'bun' | 'bun-skill' | 'brew' | 'winget' | 'apt' | 'download'
 // `fallback`: how the person installs it themselves, when the package manager's version is still too old.
-type Install = { queue: Queue; command: string; admin?: boolean; fallback?: string } | { manual: string }
+// `download`: installs without a package manager, in place of `command`.
+type Install = { queue: Queue; command: string; admin?: boolean; fallback?: string; download?: () => Promise<ExecResult> } | { manual: string }
 
 export type ToolName = 'bun' | 'git' | 'gh' | 'npm' | 'shopify' | 'theme-check'
 type ToolSpec = {
@@ -44,6 +47,71 @@ async function commandVersion(cmd: string[]): Promise<string | null> {
 }
 
 const has = (program: string) => Bun.which(program) !== null
+
+const writable = (dir: string) => {
+  try {
+    accessSync(dir, constants.W_OK)
+    return true
+  } catch {
+    return false
+  }
+}
+
+const GH_ARCH: Record<string, string> = { x64: 'amd64', arm64: 'arm64' }
+const GH_OS: Record<Platform, string> = { mac: 'macOS', linux: 'linux', windows: 'windows' }
+
+// The GitHub CLI's latest release, from GitHub, into Bun's folder: no administrator password, no Homebrew, and
+// never the too-old version some Linux package lists have. The archive must match the release's checksum. Every
+// supported system's `tar` unpacks both the .tar.gz and the .zip archives.
+async function downloadGh(): Promise<ExecResult> {
+  try {
+    return await downloadGhOnce()
+  } catch (e) {
+    return ghFail(`The GitHub CLI download failed: ${e instanceof Error ? e.message : String(e)}`)
+  }
+}
+
+const ghFail = (message: string): ExecResult => ({ ok: false, code: 1, stdout: '', stderr: message, out: message })
+
+async function downloadGhOnce(): Promise<ExecResult> {
+  // Offline, or a connection that stalls: an error, never a wait without end.
+  const get = (url: string, init?: RequestInit) => fetch(url, { ...init, signal: AbortSignal.timeout(5 * 60_000) })
+  const arch = GH_ARCH[process.arch]
+  if (!arch) return ghFail(`There is no GitHub CLI download for this computer's processor (${process.arch}).`)
+  const release = await get('https://api.github.com/repos/cli/cli/releases/latest', { headers: { accept: 'application/vnd.github+json' } })
+  if (!release.ok) return ghFail(`GitHub didn't list the GitHub CLI's latest release (HTTP ${release.status}).`)
+  const assets = ((await release.json()) as { assets: { name: string; browser_download_url: string }[] }).assets
+  const suffix = `_${GH_OS[platform]}_${arch}${platform === 'linux' ? '.tar.gz' : '.zip'}`
+  const archive = assets.find((a) => a.name.endsWith(suffix))
+  const sums = assets.find((a) => a.name.endsWith('_checksums.txt'))
+  if (!archive || !sums) return ghFail(`The GitHub CLI's latest release has no ${suffix} download.`)
+  const [bytes, sumsText] = await Promise.all([
+    get(archive.browser_download_url).then((r) => (r.ok ? r.arrayBuffer() : null)),
+    get(sums.browser_download_url).then((r) => (r.ok ? r.text() : null)),
+  ])
+  if (!bytes || !sumsText) return ghFail('The GitHub CLI download failed.')
+  const expected = sumsText.split('\n').find((l) => l.trim().endsWith(` ${archive.name}`))?.split(/\s+/)[0]
+  const actual = createHash('sha256').update(new Uint8Array(bytes)).digest('hex')
+  if (!expected || expected !== actual) return ghFail(`The GitHub CLI download didn't match its checksum, so it wasn't installed.`)
+  const work = mkdtempSync(join(tmpdir(), 'themesmith-gh-'))
+  try {
+    const file = join(work, archive.name)
+    await Bun.write(file, bytes)
+    const unpacked = await exec(['tar', '-xf', file, '-C', work], { timeout: 120_000 })
+    if (!unpacked.ok) return unpacked
+    const name = platform === 'windows' ? 'gh.exe' : 'gh'
+    // Windows' archive holds bin/gh.exe at its top; the others hold it in a folder named for the release.
+    const folders = readdirSync(work, { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => join(work, e.name))
+    const source = [work, ...folders].map((f) => join(f, 'bin', name)).find((p) => existsSync(p))
+    if (!source) return ghFail('The GitHub CLI download had no program in it.')
+    const target = join(dirname(process.execPath), name)
+    copyFileSync(source, target)
+    chmodSync(target, 0o755)
+    return { ok: true, code: 0, stdout: target, stderr: '', out: target }
+  } finally {
+    rmSync(work, { recursive: true, force: true })
+  }
+}
 
 // This Bun, by path: a Bun installed this session isn't on the PATH until a new terminal opens.
 const BUN = `"${process.execPath}"`
@@ -88,13 +156,21 @@ export const TOOLS: ToolSpec[] = [
     label: 'GitHub CLI',
     why: 'opens pull requests for review',
     min: '2.40.0',
-    version: () => commandVersion(['gh', '--version']),
-    install: () => systemInstall({ brew: 'gh', winget: 'GitHub.cli', apt: 'gh' }, 'Install the GitHub CLI from https://cli.github.com'),
+    version: async () => {
+      const gh = findProgram('gh')
+      return gh ? commandVersion([gh, '--version']) : null
+    },
+    // Homebrew or winget when the computer has it, which keep it updated. Otherwise GitHub's own download.
+    install: async () => {
+      const manual = 'Install the GitHub CLI from https://cli.github.com'
+      if ((platform === 'mac' && has('brew')) || (platform === 'windows' && has('winget'))) return systemInstall({ brew: 'gh', winget: 'GitHub.cli' }, manual)
+      return writable(dirname(process.execPath)) ? { queue: 'download', command: 'download the GitHub CLI from GitHub', download: downloadGh, fallback: manual } : { manual }
+    },
   },
   {
     name: 'npm',
     label: 'npm (comes with Node.js)',
-    why: 'used by the Shopify CLI',
+    why: "runs this theme's own build tools",
     min: null,
     version: () => commandVersion(['npm', '--version']),
     install: () => systemInstall({ brew: 'node', winget: 'OpenJS.NodeJS.LTS', apt: 'nodejs npm' }, 'Install Node.js from https://nodejs.org'),
@@ -167,15 +243,15 @@ export async function installTools(names: ToolName[]): Promise<InstallOutcome[]>
   await Promise.all(
     [...queues.values()].map(async (queue) => {
       for (const { spec, install } of queue) {
-        const { command, fallback } = install as { command: string; fallback?: string }
-        const r = await sh(command, { timeout: 15 * 60_000 })
+        const { command, fallback, download } = install as { command: string; fallback?: string; download?: () => Promise<ExecResult> }
+        const r = download ? await download() : await sh(command, { timeout: 15 * 60_000 })
         const version = await spec.version()
         const ok = r.ok && version !== null && (!spec.min || (spec.exact ? version === spec.min : atLeast(version, spec.min)))
         // Installed, but the package manager only has an older version (Ubuntu 22.04's apt has gh 2.4.0).
         const tooOld = r.ok && version !== null && !ok
         const failure = tooOld
           ? { detail: `${spec.label} ${version} was installed, but themesmith needs ${spec.exact ? '' : 'at least '}${spec.min}.`, ...(fallback ? { manual: fallback } : {}) }
-          : { detail: r.out.split('\n').slice(-8).join('\n') }
+          : { detail: r.out.split('\n').slice(-8).join('\n'), ...(fallback ? { manual: fallback } : {}) }
         outcomes.push({ name: spec.name, label: spec.label, ok, version, ...(ok ? {} : failure) })
       }
     })

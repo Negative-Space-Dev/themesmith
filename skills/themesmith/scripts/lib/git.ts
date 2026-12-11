@@ -1,7 +1,9 @@
 import { spawnSync } from 'node:child_process'
 
-// Git's messages in English whatever the person's language, so the scripts can recognize them.
-export const GIT_ENV = { LC_ALL: 'C' }
+// Git's messages in English whatever the person's language, so the scripts can recognize them. A missing GitHub
+// sign-in fails at once instead of waiting for a password nobody can type (Git's prompt, or Git Credential
+// Manager's window).
+export const GIT_ENV = { LC_ALL: 'C', GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' }
 
 function git(root: string, ...args: string[]): string {
   const r = spawnSync('git', args, { cwd: root, encoding: 'utf8', env: { ...process.env, ...GIT_ENV } })
@@ -45,6 +47,17 @@ export function githubHost(origin: string): string {
   const resolved = r.status === 0 ? r.stdout.match(/^hostname\s+(\S+)\s*$/im)?.[1] : undefined
   if (resolved && resolved.includes('.')) return resolved.toLowerCase()
   return ssh.includes('.') ? ssh.toLowerCase() : 'github.com'
+}
+
+// The host and owner/name of a GitHub repository, from a link (https://github.com/acme/theme), an SSH address
+// (git@github.com:acme/theme.git), host/owner/name, or owner/name alone (on github.com). Null for anything else.
+export function parseRepo(input: string): { host: string; repo: string } | null {
+  const trimmed = input.trim().replace(/\/+$/, '').replace(/\.git$/, '')
+  const bare = trimmed.match(/^([\w.-]+)\/([\w.-]+)$/)
+  if (bare) return { host: 'github.com', repo: `${bare[1]}/${bare[2]}` }
+  const path = trimmed.match(/^(?:[a-z]+:\/\/)?(?:[^@/\s]+@)?([^:/\s]+)[:/]([\w.-]+)\/([\w.-]+)$/i)
+  if (!path) return null
+  return { host: githubHost(/^[a-z]+:\/\//i.test(trimmed) || trimmed.includes('@') ? trimmed : `https://${trimmed}`), repo: `${path[2]}/${path[3]}` }
 }
 
 // The repository's name from its origin: git@github.com:acme/theme.git, https://github.com/acme/theme and a local
