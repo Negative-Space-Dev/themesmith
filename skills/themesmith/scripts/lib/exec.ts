@@ -46,6 +46,11 @@ function withBunOnPath(env: Record<string, string | undefined>): Record<string, 
 
 const childEnv = (extra?: Record<string, string | undefined>) => withBunOnPath({ ...process.env, ...extra })
 
+// A program's path, looked up in Bun's own folder and then on PATH. Themesmith puts the GitHub CLI it downloads in
+// Bun's folder, which Bun's installer puts first on the shell's PATH, but only once a new terminal opens. First
+// here too, so a newer download wins over an older copy elsewhere, as it does in the shell.
+export const findProgram = (name: string): string | null => Bun.which(name, { PATH: dirname(process.execPath) }) ?? Bun.which(name)
+
 // Stops a command and every process it started. A command with a time limit runs in a process group of its own on
 // Mac and Linux, so the group goes at once; on Windows, taskkill follows the process tree.
 function killTree(proc: { pid: number; kill: (signal?: number | NodeJS.Signals) => void }) {

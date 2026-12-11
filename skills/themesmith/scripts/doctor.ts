@@ -15,7 +15,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { suggestProfile, type SuggestedProfile } from './lib/detect.ts'
-import { exec, startDetached } from './lib/exec.ts'
+import { exec, findProgram, startDetached } from './lib/exec.ts'
 import { githubHost, onGitHub, repoNameOf } from './lib/git.ts'
 import { isJobAlive, processStamp, readJsonSafe, writeJsonAtomic } from './lib/job.ts'
 import { findRoot, globMatch, loadProfile, normalizeStore, parseProfile, PROFILE_PATH, ProfileError, type Profile } from './lib/profile.ts'
@@ -28,14 +28,19 @@ import { checkForUpdate, currentVersion, skipUpdate, update } from './lib/versio
 type Item = { name: string; label: string; status: 'ok' | 'missing'; detail?: string; needs: 'setup' | 'sign in' | 'you' }
 
 const SCRIPTS = import.meta.dir
-const root = await (async () => {
+// `inTheme` false: no profile, no Git repository, and no theme files here, such as the home folder on a computer
+// that doesn't have the theme yet. Setting that folder up as a theme would be wrong: get.ts downloads the theme.
+const { root, inTheme } = await (async () => {
   try {
-    return findRoot()
+    return { root: findRoot(), inTheme: true }
   } catch {
     const git = await exec(['git', 'rev-parse', '--show-toplevel'], { timeout: 10_000 })
-    return git.ok ? git.stdout.trim() : process.cwd()
+    if (git.ok) return { root: git.stdout.trim(), inTheme: true }
+    const here = process.cwd()
+    return { root: here, inTheme: ['layout', 'sections', 'snippets', 'templates', 'config', 'shopify.theme.toml'].some((f) => existsSync(join(here, f))) }
   }
 })()
+const NOT_A_THEME = `This folder isn't a Shopify theme. Download the theme with get.ts, then work in its folder.`
 const jobs = join(root, '.themesmith', 'jobs')
 const themeCheckJob = join(jobs, 'theme-check.json')
 
@@ -177,7 +182,7 @@ async function accountItems(profile: Profile | null, github: boolean): Promise<{
   const remotePromise = github ? exec(['git', 'remote', 'get-url', 'origin'], { cwd: root }) : null
   const ghPromise =
     github && !skippedTools().includes('gh')
-      ? remotePromise!.then((r) => exec(['gh', 'auth', 'status', '--hostname', githubHost(r.ok ? r.stdout : '')], { timeout: 30_000 }))
+      ? remotePromise!.then((r) => exec([findProgram('gh') ?? 'gh', 'auth', 'status', '--hostname', githubHost(r.ok ? r.stdout : '')], { timeout: 30_000 }))
       : null
   const [name, email, remote, gh, shopify] = await Promise.all([
     github ? exec(['git', 'config', 'user.name'], { cwd: root }) : null,
@@ -457,6 +462,10 @@ if (process.argv.includes('--update')) {
   process.exitCode = r.ok ? 0 : 1
 } else if (process.argv.includes('--skip-update')) {
   console.log(JSON.stringify(skipUpdate()))
+} else if (!inTheme && !process.argv.includes('--wait')) {
+  const newer = await checkForUpdate()
+  console.log(JSON.stringify({ platform, version: currentVersion(), ...(newer ? { update: newer } : {}), ready: false, inTheme: false, message: NOT_A_THEME }, null, 2))
+  process.exitCode = process.argv.includes('--fix') ? 1 : 0
 } else if (process.argv.includes('--fix')) {
   // A --store or --mode the profile can't take is the person's to correct, not a crash.
   const r = await fix().catch((error: unknown) => {

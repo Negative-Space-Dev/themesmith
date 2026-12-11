@@ -302,3 +302,15 @@ test.skipIf(Bun.which('bun', { PATH: gitDir }) !== null)('sets up a new theme wi
   const saved = JSON.parse(readFileSync(join(theme, '.agents/themesmith.json'), 'utf8'))
   expect(saved.format[0].run).toStartWith('bun x prettier')
 }, 120_000)
+
+test('outside any theme, says so and points to get.ts, and --fix sets nothing up there', () => {
+  const home = join(dir, 'not-a-theme')
+  write(join(home, 'Documents/notes.txt'), 'notes\n')
+  const run = (args: string[]) => spawnSync(process.execPath, [DOCTOR, ...args], { cwd: home, encoding: 'utf8', env: doctorEnv() })
+  const check = run([])
+  expect([check.status, JSON.parse(check.stdout)]).toMatchObject([0, { ready: false, inTheme: false }])
+  expect(JSON.parse(check.stdout).message).toContain('get.ts')
+  const fixed = run(['--fix', '--store', 'example.myshopify.com'])
+  expect(fixed.status).toBe(1)
+  expect(readdirSync(home)).toEqual(['Documents'])
+})

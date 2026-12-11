@@ -1,6 +1,6 @@
 ---
 name: themesmith
-description: Make changes to a Shopify theme safely for someone with no developer experience. Use for any theme change ("change the homepage banner", "fix the cart button"), previewing, saving, sharing, or publishing work, setting up this computer or a theme for theme work, checking status, undoing a change, adding support for another AI agent, or updating this skill.
+description: Make changes to a Shopify theme safely for someone with no developer experience. Use for any theme change ("change the homepage banner", "fix the cart button"), previewing, saving, sharing, or publishing work, downloading a theme to this computer, setting up this computer or a theme for theme work, checking status, undoing a change, adding support for another AI agent, or updating this skill.
 ---
 
 # Themesmith
@@ -27,7 +27,7 @@ At the start of every conversation, before reading, planning, or editing anythin
 bun <skill>/scripts/doctor.ts
 ```
 
-If it prints `"ready": false`, or `bun` itself is missing, follow `references/setup.md` from start to finish, then start the request. Never begin the request's work while setup is unfinished, even work that seems easy to undo: setup is what makes the previews, checks, and saves safe.
+If it prints `"inTheme": false`, this folder isn't a theme: follow `references/get.md` to download the theme first. If it prints `"ready": false`, or `bun` itself is missing, follow `references/setup.md` from start to finish, then start the request. Never begin the request's work while setup is unfinished, even work that seems easy to undo: setup is what makes the previews, checks, and saves safe.
 
 If the doctor's output has `update`, a newer themesmith is out. Ask once, in one line with what changed in plain words: "A new version of themesmith is out (fixes …). Update it now? It takes a few seconds." If they say yes, run `bun <skill>/scripts/doctor.ts --update`, then read this SKILL.md again from the top, and any reference file you're following: the scripts are already the new ones, and the new instructions apply from here on. If they say no, run `bun <skill>/scripts/doctor.ts --skip-update` so it isn't offered again until a newer one comes out. Either way, carry on with the request.
 
