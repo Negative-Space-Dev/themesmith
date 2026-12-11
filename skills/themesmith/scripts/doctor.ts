@@ -12,9 +12,9 @@
 //   bun doctor.ts --update        updates themesmith on this computer to the newest version (see `update`)
 //   bun doctor.ts --skip-update   stops offering the newest version
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { dirname, join } from 'node:path'
 import { suggestProfile, type SuggestedProfile } from './lib/detect.ts'
 import { exec, findProgram, startDetached } from './lib/exec.ts'
 import { githubHost, onGitHub, repoNameOf } from './lib/git.ts'
@@ -67,11 +67,11 @@ function themeSubfolder(): string | null {
 
 // `inTheme` false: no profile and no theme files, such as the home folder (a Git repository of settings files,
 // even) on a computer that doesn't have the theme yet. Setting that folder up as a theme would be wrong: get.ts
-// downloads the theme. The home folder's subfolders aren't searched: the downloaded theme is one of them.
+// downloads the theme. Real paths: macOS's /var is /private/var. The home folder's subfolders aren't searched: the downloaded theme is one of them.
 const inTheme =
   profiled ||
   ['layout', 'sections', 'snippets', 'templates', 'shopify.theme.toml'].some((f) => existsSync(join(root, f))) ||
-  (resolve(root) !== resolve(homedir()) && themeSubfolder() !== null)
+  (realpathSync(root) !== realpathSync(homedir()) && themeSubfolder() !== null)
 
 function readProfile(): Profile | null {
   try {
