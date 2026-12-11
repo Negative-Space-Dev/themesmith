@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
+import type { Profile } from '../scripts/lib/profile.ts'
 import { addGitlink, bunCommand, installCommand, installFakeShopify, pathWith, removeDir, windows } from './helpers.ts'
 
 const SKILL_DIR = resolve(import.meta.dir, '..')
@@ -447,91 +448,113 @@ test.skipIf(windows)('keeps a backslash that is part of a file name on Mac and L
   expect(readFileSync(join(repo, 'format.log'), 'utf8')).toBe('sections/a\\b.liquid\n')
 })
 
-function addCartBuild(cwd: string) {
+function editProfile(change: (profile: Profile) => void) {
   const path = join(repo, '.agents/themesmith.json')
   const profile = JSON.parse(readFileSync(path, 'utf8'))
-  profile.build.push({ cwd, run: 'bun run build' })
+  change(profile)
   writeFileSync(path, JSON.stringify(profile))
+}
+const addCartBuild = (cwd: string) => editProfile((p) => p.build.push({ cwd, run: 'bun run build' }))
+const CART_OUTPUTS = ['assets/CART_*', 'snippets/cart.liquid']
+const optionalCart = (outputs = CART_OUTPUTS) => editProfile((p) => (p.optionalSubmodules = { cart: outputs }))
+
+function commitCartOutputs() {
+  mkdirSync(join(repo, 'assets'), { recursive: true })
+  writeFileSync(join(repo, 'assets/CART_a.js'), 'a\n')
+  writeFileSync(join(repo, 'assets/CART_b.js'), 'b\n')
+  writeFileSync(join(repo, 'snippets/cart.liquid'), 'built\n')
+  git(repo, 'add', 'assets', 'snippets/cart.liquid')
+  git(repo, 'commit', '-qm', 'Cart build')
 }
 function addSubmodule(url = 'git@example.com:private/cart.git', commit?: string) {
   writeFileSync(join(repo, '.gitmodules'), `[submodule "cart"]\n\tpath = cart\n\turl = ${url}\n`)
   mkdirSync(join(repo, 'cart'))
   addGitlink(repo, 'cart', commit)
 }
-// What the server answers when the submodule is downloaded over SSH.
-function saveWithSsh(answer: string) {
-  process.env.GIT_SSH_COMMAND = bunCommand(dir, 'ssh', `console.error(${JSON.stringify(answer)}); process.exit(128)\n`)
-  try {
-    return save('--message', 'Update hero text')
-  } finally {
-    delete process.env.GIT_SSH_COMMAND
-  }
-}
 
-test.each(['cart', './cart/', 'cart/app', ...(windows ? ['.\\cart', 'cart\\app'] : [])])('saves without building a submodule the person has no access to (%s)', (cwd) => {
-  addSubmodule()
-  addCartBuild(cwd)
-  writeFileSync(join(repo, 'sections/hero.liquid'), '<h1>New</h1>\n')
-  const { code, result } = saveWithSsh('ERROR: Repository not found.')
-  expect(code).toBe(0)
-  const builds = result.steps.filter((s) => s.step === 'build').map((s) => s.detail)
-  expect(builds).toHaveLength(2)
-  expect(builds[0]).toContain('no access to the')
-  expect(git(remote, 'show', 'hero-text:sections/hero.liquid')).toBe('<h1>New</h1>')
-  expect(git(remote, 'ls-tree', 'hero-text', 'cart')).toContain('160000 commit')
-})
-
-// Someone with no SSH key whose GitHub sign-in Git can't use (the GitHub CLI wasn't on the agent's PATH): Git's
-// errors say nothing about access, so GitHub is asked. The proxy keeps Git's HTTPS try off the network.
-test.each([
-  ['skips the build', true],
-  ['still stops', false],
-])('a GitHub submodule Git cannot download: GitHub answering "Not Found" %s', (_, notFound) => {
-  addSubmodule('git@github.com:acme/cart.git')
-  addCartBuild('cart')
-  installCommand(
-    join(dir, 'bin'),
-    'gh',
-    `const a = process.argv.slice(2).join(' ')
-if (a.startsWith('api ') && a.endsWith('repos/acme/cart')) { if (${notFound}) { console.error('gh: Not Found (HTTP 404)'); process.exit(1) } process.exit(0) }
-process.exit(1)
-`
-  )
-  writeFileSync(join(repo, 'sections/hero.liquid'), '<h1>New</h1>\n')
-  process.env.HTTPS_PROXY = 'http://127.0.0.1:9'
-  try {
-    const { code, result } = saveWithSsh('git@github.com: Permission denied (publickey).')
-    if (notFound) {
-      expect(code).toBe(0)
-      expect(result.steps.find((s) => s.step === 'build')?.detail).toContain('no access to the cart submodule')
-    } else {
-      expect(code).not.toBe(0)
-      expect(JSON.stringify(result.steps)).toContain('Could not download the cart submodule')
-    }
-  } finally {
-    delete process.env.HTTPS_PROXY
-  }
-})
-
-test.each(['Permission denied (publickey).', 'ssh: Could not resolve hostname example.com', "ERROR: Repository not found. The organization has enabled SAML SSO."])('stops when it cannot tell whether the person has access: %s', (answer) => {
-  addSubmodule()
-  addCartBuild('cart')
-  const { code, result } = saveWithSsh(answer)
-  expect(code).toBe(1)
-  expect(result.steps.at(-1)).toMatchObject({ step: 'build', ok: false })
-  expect(result.steps.at(-1)!.detail).toContain('Could not download the cart submodule')
-})
-
-test('downloads and builds a submodule the person has access to', () => {
+function cartSource(build: string) {
   const cart = join(dir, 'cart-source')
   mkdirSync(cart)
   git(cart, 'init', '-q', '-b', 'main')
   git(cart, 'config', 'user.email', 'test@example.com')
   git(cart, 'config', 'user.name', 'Test')
   writeFileSync(join(cart, 'package.json'), JSON.stringify({ scripts: { build: 'bun build.ts' } }))
-  writeFileSync(join(cart, 'build.ts'), "require('fs').writeFileSync('../snippets/cart.liquid', 'built')\n")
+  writeFileSync(join(cart, 'build.ts'), build)
   git(cart, 'add', '-A')
   git(cart, 'commit', '-qm', 'cart')
+  return cart
+}
+
+function saveWithSsh(sshError: string) {
+  process.env.GIT_SSH_COMMAND = bunCommand(dir, 'ssh', `require('fs').appendFileSync(${JSON.stringify(join(dir, 'ssh.log'))}, 'asked\\n'); console.error(${JSON.stringify(sshError)}); process.exit(128)\n`)
+  try {
+    return save('--message', 'Update hero text')
+  } finally {
+    delete process.env.GIT_SSH_COMMAND
+  }
+}
+const asked = () => existsSync(join(dir, 'ssh.log'))
+
+test.each(['cart', './cart/', 'cart/app', ...(windows ? ['.\\cart', 'cart\\app'] : [])])('saves without building an optional submodule that is not downloaded, and never tries to download it (%s)', (cwd) => {
+  commitCartOutputs()
+  addSubmodule('git@github.com:acme/cart.git')
+  optionalCart()
+  addCartBuild(cwd)
+  installCommand(join(dir, 'bin'), 'gh', `require('fs').appendFileSync(${JSON.stringify(join(dir, 'gh.log'))}, 'asked\\n')\n`)
+  writeFileSync(join(repo, 'sections/hero.liquid'), '<h1>New</h1>\n')
+  const { code, result } = saveWithSsh('ERROR: Repository not found.')
+  expect(code).toBe(0)
+  const builds = result.steps.filter((s) => s.step === 'build').map((s) => s.detail)
+  expect(builds).toHaveLength(2)
+  expect(builds[0]).toContain('optional cart submodule')
+  expect(asked()).toBe(false)
+  expect(existsSync(join(dir, 'gh.log'))).toBe(false)
+  expect(git(remote, 'show', 'hero-text:sections/hero.liquid')).toBe('<h1>New</h1>')
+  expect(git(remote, 'show', 'hero-text:snippets/cart.liquid')).toBe('built')
+  expect(git(remote, 'ls-tree', 'hero-text', 'cart')).toContain('160000 commit')
+})
+
+test.each([
+  ['a committed file is deleted', () => rmSync(join(repo, 'assets/CART_b.js')), 'assets/CART_b.js is missing'],
+  ['a directory replaces a committed file', () => {
+    const asset = join(repo, 'assets/CART_b.js')
+    rmSync(asset)
+    mkdirSync(asset)
+  }, 'assets/CART_b.js is missing'],
+  ['a committed file is deleted in Git', () => git(repo, 'rm', '-q', 'snippets/cart.liquid'), 'snippets/cart.liquid is missing'],
+  ['another build removes a file', () => {
+    const run = bunCommand(dir, 'clean', "require('fs').rmSync('assets/CART_b.js')")
+    editProfile((p) => p.build.push({ cwd: '.', run }))
+  }, 'assets/CART_b.js is missing'],
+  ['a pattern matches no committed file', () => optionalCart([...CART_OUTPUTS, 'assets/cart-drawer.js']), 'no committed file matches "assets/cart-drawer.js"'],
+])('stops skipping an optional submodule when %s', (_, change, problem) => {
+  commitCartOutputs()
+  addSubmodule()
+  optionalCart()
+  addCartBuild('cart')
+  change()
+  const { code, result } = saveWithSsh('ERROR: Repository not found.')
+  expect(code).toBe(1)
+  expect(result.steps.at(-1)).toMatchObject({ step: 'build', ok: false })
+  expect(result.steps.at(-1)!.detail).toContain(problem)
+  expect(asked()).toBe(false)
+  expect(git(remote, 'rev-parse', '--verify', '-q', 'hero-text')).toBe('')
+})
+
+test.each(['ERROR: Repository not found.', 'Permission denied (publickey).', 'ssh: Could not resolve hostname example.com', 'The organization has enabled SAML SSO.'])('stops when a required submodule cannot be downloaded: %s', (answer) => {
+  commitCartOutputs()
+  addSubmodule()
+  addCartBuild('cart')
+  const { code, result } = saveWithSsh(answer)
+  expect(code).toBe(1)
+  expect(result.steps.at(-1)).toMatchObject({ step: 'build', ok: false })
+  expect(result.steps.at(-1)!.detail).toContain('Could not download the cart submodule')
+  expect(result.steps.at(-1)!.detail).toContain(answer)
+  expect(asked()).toBe(true)
+})
+
+test('downloads and builds a submodule the person has access to', () => {
+  const cart = cartSource("require('fs').writeFileSync('../snippets/cart.liquid', 'built')\n")
   addSubmodule(cart.replaceAll('\\', '/'), git(cart, 'rev-parse', 'HEAD'))
   addCartBuild('cart')
   // Git refuses local submodules by default.
@@ -544,12 +567,31 @@ test('downloads and builds a submodule the person has access to', () => {
   expect(git(remote, 'show', 'hero-text:snippets/cart.liquid')).toBe('built')
 })
 
-test('an empty build folder that is not a submodule still stops the save', () => {
-  mkdirSync(join(repo, 'cart'))
+test('builds an optional submodule that is downloaded, and its build errors stop the save', () => {
+  commitCartOutputs()
+  const cart = cartSource("console.error('cart build broke'); process.exit(1)\n")
+  git(repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '-q', cart.replaceAll('\\', '/'), 'cart')
+  git(repo, 'commit', '-qm', 'Add cart')
+  optionalCart()
   addCartBuild('cart')
   const { code, result } = save('--message', 'Update')
   expect(code).toBe(1)
   expect(result.steps.at(-1)).toMatchObject({ step: 'build', ok: false })
+  expect(result.steps.at(-1)!.detail).toContain('cart build broke')
+})
+
+test.each([
+  ['', () => {}],
+  [' even when the profile lists it as optional', () => optionalCart()],
+])('an empty build folder that is not a submodule still stops the save%s', (_, change) => {
+  commitCartOutputs()
+  mkdirSync(join(repo, 'cart'))
+  addCartBuild('cart')
+  change()
+  const { code, result } = save('--message', 'Update')
+  expect(code).toBe(1)
+  expect(result.steps.at(-1)).toMatchObject({ step: 'build', ok: false })
+  expect(result.steps.at(-1)!.detail).toContain('`bun run build` failed')
 })
 
 // A stalled upload takes seconds to notice: longer than bun test's 5-second default, and no shorter than the

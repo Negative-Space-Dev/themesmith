@@ -43,13 +43,13 @@ export function stopDev(root: string): number {
 const strip = (text: string) => text.replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
 const read = (path: string) => (existsSync(path) ? strip(readFileSync(path, 'utf8')) : '')
 
-export type DevResult = { ok: true; preview: Preview } | { ok: false; message: string; verifyUrl?: string; log?: string }
+export type DevResult = { ok: true; preview: Preview; skipped: string[] } | { ok: false; message: string; verifyUrl?: string; log?: string }
 
 export async function startDev(root: string, profile: Profile, timeoutMs = 180_000): Promise<DevResult> {
   stopDev(root)
-  const ready = await readyCommands(root, profile.dev)
+  const ready = await readyCommands(root, profile.dev, profile.optionalSubmodules)
   if (!ready.ok) return ready
-  const { runnable } = ready
+  const { runnable, skipped } = ready
   if (runnable.length === 0) return { ok: false, message: 'The profile has no dev commands that can run here.' }
   const vars: Record<string, string> = { skill: shellQuote(SKILL_DIR), store: profile.store }
   const processes = runnable.map((command, i) => {
@@ -75,7 +75,7 @@ export async function startDev(root: string, profile: Profile, timeoutMs = 180_0
         samples: await samplePages(local),
       }
       writeFileSync(stateFile(root), `${JSON.stringify({ processes, ...preview }, null, 2)}\n`)
-      return { ok: true, preview }
+      return { ok: true, preview, skipped }
     }
     const verifyUrl = /verify your identity/i.test(log) ? log.match(/https:\/\/\S+/)?.[0] : undefined
     const stopped = processes.find((p) => !isRunning(p.pid))

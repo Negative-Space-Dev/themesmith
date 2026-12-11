@@ -37,7 +37,11 @@ When the doctor is ready, read the profile. It names the store, the mode (`githu
 
 Files made by page builder apps (Replo, GemPages, PageFly, Shogun; the list is in `scripts/lib/builders.ts`) are changed in that app, not by hand: the app overwrites them. If a request needs one changed, tell the person what to change in the app.
 
-Run the Shopify CLI only through `bun <skill>/scripts/shopify.ts`, never as plain `shopify`: the wrapper runs it on Bun. Commands that run inside a Git submodule download it first when it's missing. If the person has no access to it, they are skipped; saves list them, and the files it built are already in the theme. Never edit those built files by hand: changes to that code need someone with access. A submodule that can't be downloaded for another reason stops the work: help the person sign in or get online, then run it again.
+Run the Shopify CLI only through `bun <skill>/scripts/shopify.ts`. The wrapper runs it on Bun.
+
+ThemeSmith runs commands in checked-out Git submodules and downloads missing ones when needed. If a required download fails, help the person get online or sign in and try again.
+
+If the profile lists a missing submodule in `optionalSubmodules`, ThemeSmith skips its commands without downloading it. Preview and save report each skip. If a required build output is missing, restore it from Git or ask someone with access to rebuild it. Never edit generated files by hand.
 
 To check your work, run `bun <skill>/scripts/theme-check.ts <files you changed>`: it checks only those files, in about a second. It fails only on errors your change added. Errors a file already had before this work are listed as `earlier`: leave them alone unless the person asks. Checking the whole theme (`--all`) takes much longer and is for setup.
 
