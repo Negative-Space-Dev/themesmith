@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join, relative, resolve, sep } from 'node:path'
 import { sh } from './exec.ts'
 import { findRoot, globMatch, loadProfile, ProfileError, type Command, type Profile } from './profile.ts'
-import { readyCommands } from './submodules.ts'
+import { missingOutput, readyCommands } from './submodules.ts'
 
 export type Step = { step: string; ok: boolean; detail?: string }
 
@@ -42,21 +42,20 @@ export class Run {
     this.finish(extra)
   }
 
-  // Leaves out commands inside a submodule this person has no access to, recording a step for each.
-  private async runnable(step: string, commands: Command[]): Promise<Command[]> {
-    const ready = await readyCommands(this.root, commands)
+  private async ready(step: 'format' | 'build' | 'checks', profile: Profile) {
+    const ready = await readyCommands(this.root, profile[step], profile.optionalSubmodules)
     if (!ready.ok) this.fail(step, ready.message)
-    for (const command of ready.skipped) this.ok(step, `skipped \`${command.run}\`: no access to the ${command.cwd} submodule, so the files already in the theme are used`)
-    return ready.runnable
+    for (const detail of ready.skipped) this.ok(step, detail)
+    return ready
   }
 
   // Runs commands together and records a step for each, in order; stops at the first that failed. A command naming
   // `{files}` runs as many times as its file list needs to fit on one command line.
-  async commands(step: string, commands: Command[], vars: (command: Command) => Record<string, string>, files?: (command: Command) => string[]) {
-    const runnable = await this.runnable(step, commands)
+  private async commands(step: 'build' | 'checks', profile: Profile, files?: (command: Command) => string[]) {
+    const { runnable, outputs } = await this.ready(step, profile)
     const results = await Promise.all(
       runnable.map(async (command) => {
-        const all: Record<string, string> = { skill: shellQuote(SKILL_DIR), ...vars(command) }
+        const all: Record<string, string> = { skill: shellQuote(SKILL_DIR), store: profile.store }
         const runs = []
         for (const chunk of files ? chunks(command.run, all, files(command)) : [null]) {
           const r = await this.shell(command, chunk ? { ...all, files: chunk.join(' ') } : all)
@@ -70,12 +69,16 @@ export class Run {
       if (!r.ok) this.fail(step, `\`${cmd}\` failed:\n${r.out.split('\n').slice(-30).join('\n')}`)
       this.ok(step, cmd)
     }
+    // Another build can clean a shared assets directory.
+    const problem = missingOutput(this.root, outputs)
+    if (problem) this.fail(step, problem)
   }
 
   // Formats the files. A file the formatter can't read (often HTML that was never well formed in an old theme) is
   // left as it is and named in the step, so it doesn't block the save; any other failure stops it.
   async format(profile: Profile, files: string[], fileArg: (command: Command, file: string) => string) {
-    for (const command of await this.runnable('format', profile.format)) {
+    const { runnable } = await this.ready('format', profile)
+    for (const command of runnable) {
       const base = { skill: shellQuote(SKILL_DIR), store: profile.store }
       const vars = (list: string[]) => ({ ...base, files: list.map((f) => fileArg(command, f)).join(' ') })
       const args = new Map(files.map((f) => [fileArg(command, f), f]))
@@ -119,13 +122,13 @@ export class Run {
       return shellQuote(sep === '\\' ? path.replace(/\\/g, '/') : path)
     }
     if (files.length > 0) await this.format(profile, files, fileArg)
-    await this.commands('build', profile.build, () => ({ store: profile.store }))
+    await this.commands('build', profile)
     const leftovers = this.devModeLeftovers(profile)
     if (leftovers.length > 0) {
       this.fail('dev mode check', `The build left dev-mode files behind, so pushing would break the preview theme: ${leftovers.join('; ')}. Stop any running dev server and try again.`)
     }
     this.ok('dev mode check')
-    await this.commands('checks', profile.checks, () => ({ store: profile.store }), (c) => files.map((f) => fileArg(c, f)))
+    await this.commands('checks', profile, (c) => files.map((f) => fileArg(c, f)))
   }
 }
 

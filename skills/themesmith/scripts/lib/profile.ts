@@ -19,6 +19,7 @@ export type Profile = {
   checks: Command[]
   devModeMarkers: DevModeMarker[]
   generated: string[]
+  optionalSubmodules: Record<string, string[]>
 }
 
 export const PROFILE_PATH = '.agents/themesmith.json'
@@ -65,6 +66,7 @@ export function parseProfile(raw: unknown): Profile {
     checks: optionalArray(o.checks, 'checks', command, []),
     devModeMarkers: optionalArray(o.devModeMarkers, 'devModeMarkers', marker, []),
     generated: optionalArray(o.generated, 'generated', string, []),
+    optionalSubmodules: optionalSubmodules(o.optionalSubmodules),
   }
 }
 
@@ -106,6 +108,21 @@ function command(value: unknown, field: string): Command {
 function marker(value: unknown, field: string): DevModeMarker {
   const o = record(value, field)
   return { file: string(o.file, `${field}.file`), contains: string(o.contains, `${field}.contains`) }
+}
+
+function optionalSubmodules(value: unknown): Record<string, string[]> {
+  if (value === undefined) return {}
+  const out: Record<string, string[]> = Object.create(null)
+  for (const [path, outputs] of Object.entries(record(value, 'optionalSubmodules'))) {
+    const field = `optionalSubmodules[${JSON.stringify(path)}]`
+    if (path.includes('\\') || /^[A-Za-z]:/.test(path) || path.split('/').some((part) => !part || part === '.' || part === '..')) {
+      throw new ProfileError(`${field}: the key must be the submodule's path in .gitmodules, such as "cart"`)
+    }
+    const list = optionalArray(outputs, field, string, [])
+    if (list.length === 0) throw new ProfileError(`${field} must list the files the submodule's build writes, such as "assets/cart-*"`)
+    out[path] = list
+  }
+  return out
 }
 
 function optionalArray<T>(value: unknown, field: string, item: (v: unknown, f: string) => T, fallback: T[]): T[] {

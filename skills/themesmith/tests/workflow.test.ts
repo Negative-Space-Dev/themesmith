@@ -209,23 +209,42 @@ console.log('Share your theme preview (https://example.myshopify.com/?preview_th
   expect(await fetch(started.preview).then(() => 'up', () => 'down')).toBe('down')
 })
 
-test('dev.ts leaves out a command inside a submodule the person has no access to', () => {
+function devWithCart(extra: object) {
   installShopify(`const port = 20000 + Math.floor(Math.random() * 20000)
 Bun.serve({ port, fetch: () => new Response('ok') })
 console.log('Preview your theme: http://127.0.0.1:' + port)
 `)
-  writeFileSync(join(repo, '.gitmodules'), '[submodule "cart"]\n\tpath = cart\n\turl = git@example.com:private/cart.git\n')
+  write('.gitmodules', '[submodule "cart"]\n\tpath = cart\n\turl = git@example.com:private/cart.git\n')
+  write('snippets/cart.liquid', 'built\n')
+  profile({ dev: [{ cwd: '.', run: 'bun {skill}/scripts/shopify.ts theme dev --store {store}' }, { cwd: 'cart', run: 'bun run dev' }], ...extra })
+  commit('init')
   mkdirSync(join(repo, 'cart'))
   addGitlink(repo, 'cart')
-  profile({ dev: [{ cwd: '.', run: 'bun {skill}/scripts/shopify.ts theme dev --store {store}' }, { cwd: 'cart', run: 'bun run dev' }] })
-  const ssh = bunCommand(dir, 'ssh', "console.error('ERROR: Repository not found.'); process.exit(128)\n")
-  process.env.GIT_SSH_COMMAND = ssh
+  process.env.GIT_SSH_COMMAND = bunCommand(dir, 'ssh', `require('fs').writeFileSync(${JSON.stringify(join(dir, 'ssh.log'))}, 'asked'); console.error('ERROR: Repository not found.'); process.exit(128)\n`)
   try {
-    expect(script('dev.ts').json()).toMatchObject({ ok: true })
+    return script('dev.ts').json()
   } finally {
     delete process.env.GIT_SSH_COMMAND
   }
+}
+
+test('dev.ts leaves out a command inside an optional submodule that is not downloaded, and says why', () => {
+  expect(devWithCart({ optionalSubmodules: { cart: ['snippets/cart.liquid'] } })).toMatchObject({
+    ok: true,
+    skipped: [expect.stringContaining('optional cart submodule')],
+  })
+  expect(existsSync(join(dir, 'ssh.log'))).toBe(false)
   expect(script('dev.ts', 'stop').json()).toEqual({ ok: true, stopped: 1 })
+})
+
+test.each([
+  ['a submodule the profile needs cannot be downloaded', {}, 'Could not download the cart submodule'],
+  ['an optional submodule is missing files it builds', { optionalSubmodules: { cart: ['snippets/cart.liquid', 'assets/cart-*'] } }, 'no committed file matches "assets/cart-*"'],
+])('dev.ts stops when %s', (_, extra, message) => {
+  const result = devWithCart(extra)
+  expect(result.ok).toBe(false)
+  expect(result.message).toContain(message)
+  expect(script('dev.ts', 'status').json().running).toBe(false)
 })
 
 test('login.ts hands back the sign-in link at once and finishes when the person signs in', () => {

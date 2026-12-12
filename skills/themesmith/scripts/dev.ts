@@ -19,7 +19,7 @@ try {
     console.log(JSON.stringify({ ok: true, running, ...(running && existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : {}) }, null, 2))
   } else if (command === 'start') {
     const result = await startDev(root, loadProfile(root))
-    console.log(JSON.stringify(result.ok ? { ok: true, ...result.preview } : result, null, 2))
+    console.log(JSON.stringify(result.ok ? { ok: true, ...result.preview, ...(result.skipped.length > 0 ? { skipped: result.skipped } : {}) } : result, null, 2))
     process.exit(result.ok ? 0 : 1)
   } else {
     console.error('Usage: bun dev.ts [start|stop|status]')

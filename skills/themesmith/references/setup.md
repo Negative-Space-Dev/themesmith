@@ -74,7 +74,23 @@ Then start the request with its workflow. In GitHub mode, `start.ts` commits the
 
 ## Changing the settings later
 
-The profile is `.agents/themesmith.json`: `store`, `mode` (`github` or `cli`), `protectedBranches` (globs allowed), and `dev`, `build`, `format`, and `checks` commands (each `{ "cwd", "run" }`; `{skill}`, `{store}`, and `{files}` are filled in when they run), plus `devModeMarkers` and `generated`. Edit it when the person asks, then run the doctor. To format with another folder's Prettier, run `doctor.ts --fix --format-dir <folder>`: it rewrites the format command. Notes about this theme for other agents (sections to leave alone, naming habits) go in `.agents/themesmith.md`.
+Edit `.agents/themesmith.json` when the person asks, then run the doctor. The profile holds `store`, `mode` (`github` or `cli`), `protectedBranches` (globs allowed), `devModeMarkers`, and `generated`. Each command in `dev`, `build`, `format`, or `checks` has a `cwd` and a `run` string. ThemeSmith fills in `{skill}`, `{store}`, and `{files}` when the command runs.
+
+To use another folder's Prettier, run `doctor.ts --fix --format-dir <folder>`. Keep theme-specific notes for other agents in `.agents/themesmith.md`.
+
+### Optional Git submodules
+
+Only mark a submodule optional if the theme includes its built files. Use its exact path from `.gitmodules` and list the output paths or globs relative to the theme root.
+
+```json
+{
+  "optionalSubmodules": {
+    "cart": ["assets/CART_*", "snippets/cart.liquid"]
+  }
+}
+```
+
+With no checkout, ThemeSmith skips commands in that submodule and its subfolders. Each pattern must match at least one file in the current commit. All matched files must be present. To work on the cart itself, run `git submodule update --init -- cart` and install its dependencies. Once checked out, its commands run normally and failures stop the save.
 
 ## Installing the skills elsewhere
 
